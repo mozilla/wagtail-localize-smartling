@@ -40,9 +40,7 @@ def test_UploadFileToBatchResponseSerializer__data_present():
     valid_response = {
         "response": {
             "code": "ACCEPTED",
-            "data": {
-                "file_id": "12345"
-            },  # Unrealistic to get a value back for `data`, but not impossible
+            "data": {"file_id": "12345"},  # Unrealistic to get a value back for `data`, but not impossible
         }
     }
     serializer = UploadFileToBatchResponseSerializer(data=valid_response)
@@ -61,5 +59,29 @@ def test_UploadFileToBatchResponseSerializer__data_and_errors():
         }
     }
     serializer = UploadFileToBatchResponseSerializer(data=invalid_response)
+    with pytest.raises(ValidationError):
+        serializer.is_valid(raise_exception=True)
+
+
+def test_UploadFileToBatchResponseSerializer__error_response():
+    """A Smartling error body carries `errors` and no `data` key at all."""
+    error_response = {
+        "response": {
+            "code": "VALIDATION_ERROR",
+            "errors": [{"key": "file", "message": "no strings to translate"}],
+        }
+    }
+    serializer = UploadFileToBatchResponseSerializer(data=error_response)
+
+    assert serializer.is_valid(), serializer.errors
+
+    code, errors = serializer.response_errors
+    assert code == "VALIDATION_ERROR"
+    assert [error["message"] for error in errors] == ["no strings to translate"]
+
+
+def test_UploadFileToBatchResponseSerializer__response_is_not_an_object():
+    serializer = UploadFileToBatchResponseSerializer(data={"response": "ACCEPTED"})
+
     with pytest.raises(ValidationError):
         serializer.is_valid(raise_exception=True)

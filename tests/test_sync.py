@@ -55,7 +55,7 @@ def register_file_upload_to_batch(responses, settings, *, succeeds: bool) -> Non
         body = {
             "response": {
                 "code": "VALIDATION_ERROR",
-                "data": [{"key": "some upload key", "message": "some upload message", "details": "some details"}],
+                "errors": [{"key": "file", "message": "no strings to translate"}],
             }
         }
         status = 400
@@ -1018,6 +1018,27 @@ class TestSyncFailureRecording:
         job.refresh_from_db()
         assert job.sync_blocked is True
         assert "duplicate" in job.last_sync_error
+
+    def test_a_rejected_file_upload_is_recorded_and_blocked(
+        self,
+        root_page,
+        smartling_project,
+        smartling_create_job,
+        smartling_create_batch_for_job,
+        responses,
+        settings,
+    ):
+        """Smartling rejects a PO the same way it rejects a job, and both end the retries."""
+        register_file_upload_to_batch(responses, settings, succeeds=False)
+        job = JobFactory(source_instance=root_page, unsynced=True)
+
+        with pytest.raises(SyncJobException):
+            sync_job(job.pk)
+
+        job.refresh_from_db()
+        assert job.sync_blocked is True
+        assert job.consecutive_sync_failures == 1
+        assert "no strings to translate" in job.last_sync_error
 
     def test_a_timeout_is_recorded_without_blocking(self, root_page, smartling_project):
         job = JobFactory(source_instance=root_page, unsynced=True)
