@@ -36,13 +36,20 @@ def _draft_order_with_one_page(page, user) -> wls_models.Order:
 
 
 def _set_job_state(job, *, status, blocked=False):
-    """Put a job in the state, sync dates included."""
+    """Put a job in the state, sync dates and file URIs included."""
     synced = status != JobStatus.UNSYNCED
     job.status = status
     job.sync_blocked = blocked
     job.translation_job_uid = f"smartling-job-{job.pk}" if synced else ""
     job.first_synced_at = job.last_synced_at = timezone.now() if synced else None
     job.save(update_fields=["status", "sync_blocked", "translation_job_uid", "first_synced_at", "last_synced_at"])
+    # A file carries a URI from the moment Smartling accepts it, so a job that
+    # reached Smartling has sent its pages and one that did not has sent none.
+    # A job holding a uid and no URIs is one whose push stopped part-way, which
+    # is a third state no caller here is asking for.
+    for job_file in job.files.all():
+        job_file.file_uri = f"job_{job.pk}_ts_{job_file.translation_source_id}.po" if synced else ""
+        job_file.save(update_fields=["file_uri"])
     return job
 
 

@@ -746,19 +746,20 @@ class Job(SyncedModel):
         Whether this job still needs to send something to Smartling.
 
         A push is incomplete until the job exists in Smartling and every one of
-        its files has been uploaded.
+        its files has been uploaded. A job holding no files has sent nothing,
+        so it counts as incomplete rather than as vacuously finished.
         """
-        return self.translation_job_uid == "" or self.files.filter(file_uri="").exists()
+        if self.translation_job_uid == "":
+            return True
+        # Iterated rather than filtered in the database, so that a caller which
+        # prefetched the files does not pay a query per job.
+        job_files = list(self.files.all())
+        return not job_files or any(not job_file.file_uri for job_file in job_files)
 
     @property
     def needs_a_new_job(self) -> bool:
-        """
-        Whether these translations can now only arrive via a new job.
-
-        A job blocked after its files reached Smartling is not one of those: its
-        locales can still land, and a second job would duplicate them.
-        """
-        return self.status in UNTRANSLATED_STATUSES or (self.sync_blocked and not self.translation_job_uid)
+        """Whether these translations can now only arrive via a new job."""
+        return self.status in UNTRANSLATED_STATUSES or (self.sync_blocked and self.push_is_incomplete)
 
     @classmethod
     def name_is_taken(cls, job_name: str) -> bool:
@@ -938,8 +939,9 @@ class Job(SyncedModel):
                 files__content_hash=content_hash,
                 status__in=UNSYNCED_OR_PENDING_STATUSES,
             )
-            # Exclude Jobs that are blocked and never reached Smartling.
-            .exclude(sync_blocked=True, translation_job_uid="")
+            # Exclude Jobs that are blocked with something still to send:
+            # what never reached Smartling cannot come back from it.
+            .exclude(models.Q(sync_blocked=True) & (models.Q(translation_job_uid="") | models.Q(files__file_uri="")))
             .prefetch_related("translations", "files")
             .distinct()
             # A job that carries other pages belongs to a different order.
