@@ -616,6 +616,8 @@ class Job(SyncedModel):
     Translation objects in Wagtail.
     """
 
+    RESUBMIT_SCOPE_PREFETCH = ("files", "job_translations__translation", "order__jobs__job_translations")
+
     # wagtail-localize fields
 
     user = models.ForeignKey(
@@ -821,6 +823,50 @@ class Job(SyncedModel):
 
     def translations_to_send_again(self) -> "QuerySet[Translation]":
         return self.pending_translations().exclude(source__in=self.pages_still_with_translators())
+
+    def _jobs_after_this_one(self) -> "QuerySet[Job]":
+        """The sends of this Order that came after this one."""
+        if self.order_id is None:
+            return Job.objects.none()
+        return Job.objects.filter(order=self.order_id, pk__gt=self.pk)
+
+    def pages_a_later_send_carries(self) -> "QuerySet[TranslationSource]":
+        """The pages a later send of this Order has since taken on."""
+        return TranslationSource.objects.filter(
+            pk__in=JobTranslation.objects.filter(job__in=self._jobs_after_this_one()).values("translation__source")
+        )
+
+    def translations_a_new_job_must_carry(self) -> list[Translation]:
+        """
+        What is outstanding on this send and on no later one.
+
+        A Job that successfully submitted a page and failed to send another
+        page, that was later resumitted (as a new Job) can still hold a page,
+        because the resumission Job sends only the failed page.
+        """
+        later_sends = [job for job in self.order.jobs.all() if job.pk > self.pk] if self.order_id else []
+        carried_later = {
+            job_translation.translation_id for job in later_sends for job_translation in job.job_translations.all()
+        }
+        still_with_translators = (
+            set()
+            if self.status in UNTRANSLATED_STATUSES
+            else {job_file.translation_source_id for job_file in self.files.all() if job_file.file_uri}
+        )
+        # Walks rows rather than filtering in the database, to take advantage of
+        # prefetches.
+        return [
+            job_translation.translation
+            for job_translation in self.job_translations.all()
+            if job_translation.imported_at is None
+            and job_translation.translation.enabled
+            and job_translation.translation.source_id not in still_with_translators
+            and job_translation.translation_id not in carried_later
+        ]
+
+    def pages_a_later_send_took_over(self) -> list[TranslationSource]:
+        sources_to_send = {translation.source_id for translation in self.translations_a_new_job_must_carry()}
+        return [source for source in self.pages_a_later_send_carries() if source.pk not in sources_to_send]
 
     @property
     def needs_a_new_job(self) -> bool:

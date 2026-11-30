@@ -115,7 +115,9 @@ class SmartlingResubmitJobView(  # pyright: ignore[reportIncompatibleMethodOverr
         ]
 
     def get_object(self):
-        return get_object_or_404(Job, pk=self.kwargs.get("job_id"))
+        return get_object_or_404(
+            Job.objects.prefetch_related(*Job.RESUBMIT_SCOPE_PREFETCH), pk=self.kwargs.get("job_id")
+        )
 
     def dispatch(self, request, *args, **kwargs):
         self.object = self.get_object()
@@ -123,16 +125,14 @@ class SmartlingResubmitJobView(  # pyright: ignore[reportIncompatibleMethodOverr
             return permission_denied(request)
 
         # A job carries a whole order of pages, so the order is what gets
-        # resent, and only its newest job may ask for that. An order sent again
-        # after a cancellation leaves the dead job resubmittable for ever
-        # otherwise, and pressing it would pay Smartling a second time for the
-        # pages its replacement is translating right now.
+        # resent.
         order = self.object.order
-        if order is None or order.get_latest_job() != self.object:
+        if order is None:
             return permission_denied(request)
 
         self.orders_report_url = reverse("wagtail_localize_smartling_jobs:index")
-        if not self.object.translations_to_send_again().exists():
+
+        if not self.object.translations_a_new_job_must_carry():
             return self.nothing_left_to_send(request)
 
         return super().dispatch(request, *args, **kwargs)
@@ -150,16 +150,17 @@ class SmartlingResubmitJobView(  # pyright: ignore[reportIncompatibleMethodOverr
 
         order = self.object.order
         still_with_translators = list(self.object.pages_still_with_translators())
+        taken_over = self.object.pages_a_later_send_took_over()
         try:
             order.submit(
                 user=request.user,
                 job_name=form.cleaned_data["job_name"],
                 # Held back rather than dropped by submit(), so that they are
                 # not reported as pages that have already been translated.
-                items=order.order_items.exclude(translation_source__in=still_with_translators).select_related(
-                    "translation_source"
-                ),
-                translations=self.object.translations_to_send_again(),
+                items=order.order_items.exclude(
+                    translation_source__in=still_with_translators + taken_over
+                ).select_related("translation_source"),
+                translations=self.object.translations_a_new_job_must_carry(),
             )
         except ValueError:
             # A locale stopped, or landed, between opening this screen and
@@ -184,6 +185,17 @@ class SmartlingResubmitJobView(  # pyright: ignore[reportIncompatibleMethodOverr
                     len(order.dropped_order_items),
                 )
                 % {"count": len(order.dropped_order_items), "pages": order.dropped_page_names},
+            )
+
+        if taken_over:
+            messages.info(
+                request,
+                ngettext(
+                    "%(count)d page is already on a later send and was not sent again: %(pages)s.",
+                    "%(count)d pages are already on a later send and were not sent again: %(pages)s.",
+                    len(taken_over),
+                )
+                % {"count": len(taken_over), "pages": ", ".join(source.object_repr for source in taken_over)},
             )
 
         if still_with_translators:
@@ -217,11 +229,12 @@ class SmartlingResubmitJobView(  # pyright: ignore[reportIncompatibleMethodOverr
     def get_context_data(self, **kwargs):
         context = super().get_context_data(object=self.object, **kwargs)
         context["view"] = self
-        pending = self.object.translations_to_send_again()
+        pending = self.object.translations_a_new_job_must_carry()
         context["order"] = self.object.order
-        context["page_count"] = pending.values("source").distinct().count()
+        context["page_count"] = len({translation.source_id for translation in pending})
         context["locale_names"] = ", ".join(
-            str(locale) for locale in Locale.objects.filter(pk__in=pending.values("target_locale"))
+            str(locale)
+            for locale in Locale.objects.filter(pk__in={translation.target_locale_id for translation in pending})
         )
         if smartling_url := smartling_job_url(self.object):
             context["view_url"] = format_html(
