@@ -28,6 +28,16 @@ class InfoPage(PendingTranslationLockMixin, Page):
     ]
 
 
+class UnlockedPage(Page):
+    """
+    A page model that deliberately does not use `PendingTranslationLockMixin`.
+
+    Most projects mix the lock into some page types only, so the lock's code has
+    to answer for a specific page model that does not carry it -- a different
+    case from the root page, which never resolves to a specific class at all.
+    """
+
+
 @register_snippet
 class InfoSnippet(TranslatableMixin):
     content = models.TextField()

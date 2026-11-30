@@ -297,6 +297,41 @@ class PendingTranslationLockMixin(_PageBase):
         return self._pending_translation_lock
 
 
+def _as_locked_page(page):
+    """
+    Return `page` as the instance that carries the lock, or ``None``.
+
+    The mixin lives on a specific page class, while Wagtail hands listings and
+    bulk actions plain ``Page`` objects, so the specific instance has to be
+    resolved before the lock is reachable.
+    """
+    if not isinstance(page, Page):
+        # Avoid raising AttributeError when ``page`` is None or an int.
+        return None
+    if isinstance(page, PendingTranslationLockMixin):
+        return page
+
+    specific = page.specific_deferred
+    if isinstance(specific, PendingTranslationLockMixin):
+        return specific
+    return None
+
+
+def is_blocked_by_pending_translation(page, user):
+    """Whether `user` is held back from changing `page` by its content being at Smartling."""
+    page = _as_locked_page(page)
+    if page is None:
+        return False
+    lock = page.get_pending_translation_lock()
+    if lock is None:
+        return False
+    if user is None:
+        # If the user does not exist, we decide that the page is blocked for the
+        # (non-existent) user.
+        return True
+    return lock.for_user(user)
+
+
 def prime_pending_translation_locks(pages):
     """
     Set each page's memoised pending-translation lock from one query.
@@ -306,13 +341,9 @@ def prime_pending_translation_locks(pages):
     """
     locked = []
     for page in pages:
-        if not isinstance(page, Page):
-            continue
-        if not isinstance(page, PendingTranslationLockMixin):
-            page = page.specific_deferred
-            if not isinstance(page, PendingTranslationLockMixin):
-                continue
-        locked.append(page)
+        resolved = _as_locked_page(page)
+        if resolved is not None:
+            locked.append(resolved)
 
     if not locked:
         return

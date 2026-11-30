@@ -10,7 +10,10 @@ from wagtail.admin.views.pages.bulk_actions.unpublish import UnpublishBulkAction
 from wagtail.models import GroupPagePermission, Page
 from wagtail_factories import PageFactory
 
-from wagtail_localize_smartling.bulk_actions import PendingTranslationUnpublishBulkAction
+from wagtail_localize_smartling.bulk_actions import (
+    PendingTranslationBulkActionMixin,
+    PendingTranslationUnpublishBulkAction,
+)
 from wagtail_localize_smartling.locks import PendingTranslationLockMixin
 
 from testapp.factories import InfoPageFactory
@@ -269,7 +272,7 @@ def test_this_package_owns_the_page_unpublish_bulk_action():
     for action_type in ["publish", "delete", "move"]:
         action = bulk_action_registry.get_bulk_action_class("wagtailcore", "page", action_type)
         assert action is not None
-        assert not issubclass(action, PendingTranslationUnpublishBulkAction)
+        assert not issubclass(action, PendingTranslationBulkActionMixin)
 
 
 def test_the_lock_costs_one_db_query_however_many_pages_are_selected(

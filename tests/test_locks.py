@@ -8,7 +8,7 @@ from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 from wagtail.locks import BasicLock, ScheduledForPublishLock
-from wagtail.models import GroupApprovalTask, GroupPagePermission, Workflow, WorkflowTask
+from wagtail.models import GroupApprovalTask, GroupPagePermission, Page, Workflow, WorkflowTask
 from wagtail_localize.models import Translation
 
 from wagtail_localize_smartling.api.types import JobStatus
@@ -17,12 +17,13 @@ from wagtail_localize_smartling.locks import (
     get_in_flight_locales_for_instance,
     get_pending_translation_state,
     get_pending_translation_states,
+    is_blocked_by_pending_translation,
     is_in_flight_target,
     prime_pending_translation_locks,
 )
 from wagtail_localize_smartling.models import Job, JobFile, JobTranslation
 
-from testapp.factories import InfoPageFactory
+from testapp.factories import InfoPageFactory, InfoSnippetFactory, UnlockedPageFactory
 
 
 pytestmark = pytest.mark.django_db
@@ -662,3 +663,55 @@ def test_priming_no_lock_is_still_a_cache_hit(root_page, locales):
         assert page.get_lock() is None
 
     assert smartling_queries(queries) == []
+
+
+def test_is_blocked_by_pending_translation_answers_the_same_for_a_plain_page(
+    source_page_of_smartling_job, regular_user
+):
+    """is_blocked_by_pending_translation has same answer for the specific page and a plain Page."""
+    plain_page = Page.objects.get(pk=source_page_of_smartling_job.pk)
+    assert plain_page.get_lock() is None
+
+    assert is_blocked_by_pending_translation(plain_page, regular_user) is True
+    assert is_blocked_by_pending_translation(source_page_of_smartling_job, regular_user) is True
+
+
+def test_is_blocked_by_pending_translation_blocks_a_translated_page_too(smartling_job, regular_user):
+    # The target page is blocked because it is where the translation lands when
+    # it arrives from Smartling.
+    target = target_page_of(smartling_job.translations.get())
+    assert is_blocked_by_pending_translation(target, regular_user) is True
+
+
+def test_is_blocked_by_pending_translation_false_for_superusers(source_page_of_smartling_job, superuser):
+    assert is_blocked_by_pending_translation(source_page_of_smartling_job, superuser) is False
+
+
+def test_is_blocked_by_pending_translation_answers_false_rather_than_raising(root_page, regular_user, locales):
+    never_translated = InfoPageFactory(parent=root_page, title="Never translated")
+    # A specific page model that does not carry the lock.
+    unlocked = UnlockedPageFactory(parent=root_page, title="No lock on this model")
+    snippet = InfoSnippetFactory(content="Not a page at all")
+
+    for candidate in [None, 0, 1, "a page", root_page, never_translated, snippet, unlocked]:
+        assert is_blocked_by_pending_translation(candidate, regular_user) is False
+        assert is_blocked_by_pending_translation(candidate, None) is False
+
+    assert is_blocked_by_pending_translation(Page.objects.get(pk=unlocked.pk), regular_user) is False
+
+
+def test_is_blocked_by_pending_translation_no_db_queries_after_priming(
+    smartling_job_multi_locale, root_page, regular_user
+):
+    pages = [Page.objects.get(pk=page.pk) for page in pages_of_every_shape(smartling_job_multi_locale, root_page)]
+    prime_pending_translation_locks(pages)
+
+    with CaptureQueriesContext(connection) as queries:
+        answers = [is_blocked_by_pending_translation(page, regular_user) for page in pages]
+
+    assert answers == [True, True, True, False]
+    assert smartling_queries(queries) == []
+
+
+def test_is_blocked_by_pending_translation_reports_a_locked_page_when_there_is_no_user(source_page_of_smartling_job):
+    assert is_blocked_by_pending_translation(source_page_of_smartling_job, None) is True

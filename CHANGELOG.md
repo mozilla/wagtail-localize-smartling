@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Wagtail dashboard shows the orders that need a person: those nobody has sent, those whose last send stopped and will not be retried, and those whose last sync failed but is still being retried.
 - A submitted order can no longer be deleted from the admin. Its jobs reference it with `PROTECT`, so the delete view answered with a database error rather than a refusal.
 - Bulk unpublishing now respects the pending-translation lock
+- Add `is_blocked_by_pending_translation(page, user)`, for code holding plain `Page` objects, where the lock is not reachable through `page.get_lock()`.
 
 ## [0.13.0] - 2026-08-03
 
