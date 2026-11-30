@@ -9,7 +9,9 @@ from pytest_django.asserts import assertRedirects
 from wagtail_localize.models import Translation
 
 from wagtail_localize_smartling.api.types import JobStatus
-from wagtail_localize_smartling.models import Job, Order
+from wagtail_localize_smartling.models import Job, Order, OrderState
+from wagtail_localize_smartling.page_locale_table import CellState, build_coverage_table
+from wagtail_localize_smartling.send_history import build_send_history
 from wagtail_localize_smartling.templatetags.wagtail_localize_smartling_admin_tags import (
     smartling_job_url,
 )
@@ -249,6 +251,45 @@ def test_a_send_whose_only_outstanding_pages_are_at_smartling_offers_no_resend(
     assert "nothing left to send" in reported_messages(response)
     assert "already been translated" not in reported_messages(response)
     assert order.jobs.count() == 1
+
+
+def test_the_screens_agree_once_a_half_pushed_send_has_been_replaced(client, superuser, root_page, smartling_project):
+    order = submit_order_of_pages(root_page, superuser, page_count=2)
+    job = order.jobs.get()
+    uploaded, stranded = job_partially_pushed_and_blocked(job)
+    client.force_login(superuser)
+    client.post(resubmit_url(job), {"job_name": "Second attempt"})
+
+    cells = {row.order_item.translation_source_id: set(row.cells.values()) for row in build_coverage_table(order).rows}
+    history = build_send_history(order, superuser)
+
+    job.refresh_from_db()
+    assert job.sync_blocked is True, "Nothing pushes a blocked job again, so nothing clears it"
+    assert cells[uploaded.translation_source_id] == {CellState.WITH_SMARTLING}
+    assert cells[stranded.translation_source_id] == {CellState.WITH_SMARTLING}
+    assert order.state == OrderState.AWAITING_AUTHORIZATION
+    # Newest send first: the replaced one keeps reporting its failure, which is
+    # what happened, and neither offers an action that would send it again.
+    assert [row.push_is_blocked for row in history] == [False, True]
+    assert [row.can_be_resubmitted for row in history] == [False, False]
+
+
+def test_a_replaced_send_stops_colouring_the_order_once_its_pages_land(client, superuser, root_page, smartling_project):
+    order = submit_order_of_pages(root_page, superuser, page_count=2)
+    job = order.jobs.get()
+    uploaded, stranded = job_partially_pushed_and_blocked(job)
+    client.force_login(superuser)
+    client.post(resubmit_url(job), {"job_name": "Second attempt"})
+
+    job.job_translations.filter(translation__source=uploaded.translation_source).update(imported_at=timezone.now())
+
+    job.refresh_from_db()
+    cells = {row.order_item.translation_source_id: set(row.cells.values()) for row in build_coverage_table(order).rows}
+
+    assert job.sync_blocked is True, "Nothing pushes a blocked job again, so nothing clears it"
+    assert cells[uploaded.translation_source_id] == {CellState.LANDED}
+    assert cells[stranded.translation_source_id] == {CellState.WITH_SMARTLING}
+    assert order.state == OrderState.PARTIALLY_LANDED
 
 
 def test_a_cancelled_job_is_sent_again_in_full_however_much_of_it_got_out(
