@@ -722,6 +722,45 @@ def test_a_job_blocked_before_it_reached_smartling_does_not_stop_a_replacement(s
     assert list(replacement_job.translations.all()) == [translation]
 
 
+def test_a_job_blocked_with_an_unsent_file_does_not_stop_a_replacement(smartling_project, root_page):
+    user = UserFactory()
+    page = InfoPageFactory(parent=root_page, title="Half-pushed page")
+    translation_source, _ = TranslationSource.get_or_create_from_instance(page)
+    content_hash = compute_content_hash(translation_source.export_po())
+    translation = Translation.objects.create(
+        source=translation_source,
+        target_locale=Locale.objects.get(language_code="fr"),
+    )
+    now = timezone.now()
+    blocked_job = Job.objects.create(
+        project=smartling_project,
+        translation_source=translation_source,
+        user=user,
+        name="Half-pushed job",
+        description="Half-pushed",
+        reference_number="half-pushed",
+        content_hash=content_hash,
+        status=JobStatus.AWAITING_AUTHORIZATION,
+        translation_job_uid="half_pushed_job",
+        first_synced_at=now,
+        last_synced_at=now,
+        sync_blocked=True,
+    )
+    wls_models.JobFile.objects.create(job=blocked_job, translation_source=translation_source, content_hash=content_hash)
+    blocked_job.translations.set([translation])
+
+    Job.get_or_create_from_source_and_translation_data(
+        translation_source=translation_source,
+        translations=[translation],
+        user=user,
+        due_date=None,
+    )
+
+    replacement_job = Job.objects.exclude(pk=blocked_job.pk).get()
+    assert replacement_job.sync_blocked is False
+    assert list(replacement_job.translations.all()) == [translation]
+
+
 def test_order_starts_as_a_draft(superuser):
     order = wls_models.Order.objects.create(name="WNP 157", created_by=superuser)
 
@@ -1466,26 +1505,33 @@ def test_clearing_a_job_with_nothing_to_clear_no_db_queries(root_page, django_as
 
 
 @pytest.mark.parametrize(
-    "status,blocked,expected_needs_a_new_job",
+    "status,blocked,pushed,expected_needs_a_new_job",
     [
-        (JobStatus.CANCELLED, False, True),
-        (JobStatus.CANCELLED, True, True),
-        (JobStatus.DELETED, False, True),
-        (JobStatus.DELETED, True, True),
-        (JobStatus.UNSYNCED, True, True),
-        (JobStatus.UNSYNCED, False, False),
-        (JobStatus.IN_PROGRESS, False, False),
-        (JobStatus.IN_PROGRESS, True, False),
-        (JobStatus.COMPLETED, False, False),
-        (JobStatus.COMPLETED, True, False),
+        (JobStatus.CANCELLED, False, True, True),
+        (JobStatus.CANCELLED, True, True, True),
+        (JobStatus.CANCELLED, False, False, True),
+        (JobStatus.CANCELLED, True, False, True),
+        (JobStatus.DELETED, False, True, True),
+        (JobStatus.DELETED, True, True, True),
+        (JobStatus.DELETED, False, False, True),
+        (JobStatus.DELETED, True, False, True),
+        (JobStatus.UNSYNCED, True, False, True),
+        (JobStatus.UNSYNCED, False, False, False),
+        (JobStatus.IN_PROGRESS, False, True, False),
+        (JobStatus.IN_PROGRESS, False, False, False),
+        (JobStatus.IN_PROGRESS, True, True, False),
+        (JobStatus.IN_PROGRESS, True, False, True),
+        (JobStatus.COMPLETED, False, True, False),
+        (JobStatus.COMPLETED, True, True, False),
     ],
 )
-def test_needs_a_new_job(root_page, status, blocked, expected_needs_a_new_job):
+def test_needs_a_new_job(root_page, status, blocked, pushed, expected_needs_a_new_job):
     job = JobFactory(
         source_instance=root_page,
         status=status,
         sync_blocked=blocked,
         synced=status != JobStatus.UNSYNCED,
+        files__pushed=pushed,
     )
 
     assert job.needs_a_new_job is expected_needs_a_new_job

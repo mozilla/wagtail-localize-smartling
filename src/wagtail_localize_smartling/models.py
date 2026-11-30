@@ -652,9 +652,15 @@ class Job(SyncedModel):
         Whether this job still needs to send something to Smartling.
 
         A push is incomplete until the job exists in Smartling and every one of
-        its files has been uploaded.
+        its files has been uploaded. A job holding no files has sent nothing,
+        so it counts as incomplete rather than as vacuously finished.
         """
-        return self.translation_job_uid == "" or self.files.filter(file_uri="").exists()
+        if self.translation_job_uid == "":
+            return True
+        # Iterated rather than filtered in the database, so that a caller which
+        # prefetched the files does not pay a query per job.
+        job_files = list(self.files.all())
+        return not job_files or any(not job_file.file_uri for job_file in job_files)
 
     @property
     def needs_a_new_job(self) -> bool:

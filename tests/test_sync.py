@@ -358,7 +358,7 @@ class TestPushIsIncomplete:
         assert JobFactory(source_instance=root_page, unsynced=True).push_is_incomplete
 
     def test_a_job_whose_upload_never_landed_is_incomplete(self, root_page):
-        job = JobFactory(source_instance=root_page, synced=True)
+        job = JobFactory(source_instance=root_page, synced=True, files__pushed=False)
         assert job.push_is_incomplete
 
     def test_a_job_with_only_some_of_its_files_uploaded_is_incomplete(self, root_page):
@@ -370,9 +370,21 @@ class TestPushIsIncomplete:
 
         assert job.push_is_incomplete
 
-    def test_a_job_with_every_file_uploaded_is_complete(self, root_page):
+    def test_a_job_holding_no_files_is_incomplete(self, root_page):
         job = JobFactory(source_instance=root_page, synced=True)
-        job.files.update(file_uri="job_1_ts_1.po")
+        job.files.all().delete()
+
+        assert job.push_is_incomplete
+
+    def test_push_is_incomplete_reads_a_db_prefetch(self, root_page, django_assert_num_queries):
+        job = JobFactory(source_instance=root_page, synced=True, files__pushed=False)
+        prefetched = Job.objects.prefetch_related("files").get(pk=job.pk)
+
+        with django_assert_num_queries(0):
+            assert prefetched.push_is_incomplete
+
+    def test_a_job_with_every_file_uploaded_is_complete(self, root_page):
+        job = JobFactory(source_instance=root_page, synced=True, files__pushed=True)
 
         assert not job.push_is_incomplete
 
@@ -615,7 +627,7 @@ class TestInitialSyncIsResumable:
         self, root_page, smartling_create_batch_for_job, responses, settings
     ):
         """No create-job response is registered, so a resume that asked for a second job would find none."""
-        job = two_file_job(root_page, synced=True)
+        job = two_file_job(root_page, synced=True, files__pushed=False)
         landed, pending = job.files.all()
         landed.file_uri = f"job_{job.pk}_ts_{landed.translation_source_id}.po"
         landed.save(update_fields=["file_uri"])
@@ -653,7 +665,7 @@ class TestInitialSyncIsResumable:
     def test_a_resumed_push_does_not_announce_the_job_again(
         self, root_page, smartling_create_batch_for_job, responses, settings
     ):
-        job = two_file_job(root_page, synced=True)
+        job = two_file_job(root_page, synced=True, files__pushed=False)
         landed = job.files.first()
         landed.file_uri = f"job_{job.pk}_ts_{landed.translation_source_id}.po"
         landed.save(update_fields=["file_uri"])
@@ -1146,7 +1158,7 @@ class TestSyncFailureRecording:
         assert job.sync_blocked is False
 
     def test_a_clean_poll_does_not_unblock_a_job_whose_push_never_finished(self, root_page, smartling_project):
-        job = JobFactory(source_instance=root_page, synced=True)
+        job = JobFactory(source_instance=root_page, synced=True, files__pushed=False)
         job.record_sync_failure(
             FailedResponse(code="VALIDATION_ERROR", errors=[], status_code=400), permanent=True, pushing=True
         )

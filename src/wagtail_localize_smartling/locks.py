@@ -47,7 +47,7 @@ def get_pending_translation_state(instance):
             translation__enabled=True,
             translation__source__object_id=instance.translation_key,
         )
-        .exclude(Q(job__sync_blocked=True) & Q(Exists(own_file_was_never_sent)))
+        .exclude(Q(job__sync_blocked=True) & (Q(job__translation_job_uid="") | Q(Exists(own_file_was_never_sent))))
         .select_related("translation__source", "translation__target_locale")
         .order_by("translation__target_locale__language_code")
     )
