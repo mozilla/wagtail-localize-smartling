@@ -837,7 +837,7 @@ def test_job_sync_failed_announces_a_job_blocked_after_smartling_took_the_job(
     root_page, smartling_project, recorded_sync_failures
 ):
     """A rejected upload stops the push even though Smartling already holds the job, which keeps being polled."""
-    job = JobFactory(source_instance=root_page, synced=True)
+    job = JobFactory(source_instance=root_page, synced=True, files__pushed=False)
 
     with (
         patch(

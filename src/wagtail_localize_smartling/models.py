@@ -13,7 +13,19 @@ from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
-from django.db.models import Case, Count, ExpressionWrapper, F, OuterRef, Q, QuerySet, Subquery, Value, When
+from django.db.models import (
+    Case,
+    Count,
+    Exists,
+    ExpressionWrapper,
+    F,
+    OuterRef,
+    Q,
+    QuerySet,
+    Subquery,
+    Value,
+    When,
+)
 from django.db.models.functions import Coalesce, Lower
 from django.urls import reverse
 from django.utils import timezone
@@ -218,8 +230,8 @@ def get_order_state_case() -> Case:
             Q(total_page_locale_pairs__gt=0) & Q(landed_page_locale_pairs=F("total_page_locale_pairs")),
             then=Value(OrderState.COMPLETE),
         ),
-        When(latest_job_blocked_before_sending=True, then=Value(OrderState.FAILED)),
         When(latest_job_status__in=UNTRANSLATED_STATUSES, then=Value(OrderState.CANCELLED)),
+        When(latest_job_push_is_blocked=True, then=Value(OrderState.FAILED)),
         When(landed_page_locale_pairs__gt=0, then=Value(OrderState.PARTIALLY_LANDED)),
         When(
             latest_job_status__in=AWAITING_AUTHORIZATION_STATUSES,
@@ -408,13 +420,13 @@ class Order(models.Model):
         landed_page_locale_pairs = page_locale_pairs.filter(imported_at__isnull=False)
         return queryset.annotate(
             latest_job_status=Subquery(latest_job.values("status")[:1]),
-            latest_job_blocked_before_sending=Subquery(
+            latest_job_push_is_blocked=Subquery(
                 latest_job.annotate(
-                    blocked_before_sending=ExpressionWrapper(
-                        Q(sync_blocked=True, translation_job_uid=""),
+                    push_is_blocked=ExpressionWrapper(
+                        Q(sync_blocked=True) & Job.push_is_incomplete_condition(),
                         output_field=models.BooleanField(),
                     )
-                ).values("blocked_before_sending")[:1]
+                ).values("push_is_blocked")[:1]
             ),
             total_page_locale_pairs=Coalesce(Subquery(cls._get_distinct_page_locale_pair_count(page_locale_pairs)), 0),
             landed_page_locale_pairs=Coalesce(
@@ -604,6 +616,8 @@ class Job(SyncedModel):
     Translation objects in Wagtail.
     """
 
+    RESUBMIT_SCOPE_PREFETCH = ("files", "job_translations__translation", "order__jobs__job_translations")
+
     # wagtail-localize fields
 
     user = models.ForeignKey(
@@ -773,9 +787,27 @@ class Job(SyncedModel):
         Whether this job still needs to send something to Smartling.
 
         A push is incomplete until the job exists in Smartling and every one of
-        its files has been uploaded.
+        its files has been uploaded. A job holding no files has sent nothing,
+        so it counts as incomplete rather than as vacuously finished.
         """
-        return self.translation_job_uid == "" or self.files.filter(file_uri="").exists()
+        if self.translation_job_uid == "":
+            return True
+        # Iterated rather than filtered in the database, so that a caller which
+        # prefetched the files does not pay a query per job.
+        job_files = list(self.files.all())
+        return not job_files or any(not job_file.file_uri for job_file in job_files)
+
+    @staticmethod
+    def push_is_incomplete_condition() -> Q:
+        """
+        A database-version of the push_is_incomplete property.
+
+        An order's badge is annotated in SQL while every other caller reads the
+        property, so the two answering differently would show a state that no
+        action available to the editor can clear.
+        """
+        job_files = JobFile.objects.filter(job=OuterRef("pk"))
+        return Q(translation_job_uid="") | ~Q(Exists(job_files)) | Q(Exists(job_files.filter(file_uri="")))
 
     def pending_translations(self) -> "QuerySet[Translation]":
         """The translations this job was given that are still wanted and still missing."""
@@ -784,15 +816,64 @@ class Job(SyncedModel):
             enabled=True,
         )
 
+    def pages_still_with_translators(self) -> "QuerySet[TranslationSource]":
+        if self.status in UNTRANSLATED_STATUSES:
+            return TranslationSource.objects.none()
+        return TranslationSource.objects.filter(
+            pk__in=self.files.exclude(file_uri="").values("translation_source")
+        ).filter(pk__in=self.pending_translations().values("source"))
+
+    def translations_to_send_again(self) -> "QuerySet[Translation]":
+        return self.pending_translations().exclude(source__in=self.pages_still_with_translators())
+
+    def _jobs_after_this_one(self) -> "QuerySet[Job]":
+        """The sends of this Order that came after this one."""
+        if self.order_id is None:
+            return Job.objects.none()
+        return Job.objects.filter(order=self.order_id, pk__gt=self.pk)
+
+    def pages_a_later_send_carries(self) -> "QuerySet[TranslationSource]":
+        """The pages a later send of this Order has since taken on."""
+        return TranslationSource.objects.filter(
+            pk__in=JobTranslation.objects.filter(job__in=self._jobs_after_this_one()).values("translation__source")
+        )
+
+    def translations_a_new_job_must_carry(self) -> list[Translation]:
+        """
+        What is outstanding on this send and on no later one.
+
+        A Job that successfully submitted a page and failed to send another
+        page, that was later resumitted (as a new Job) can still hold a page,
+        because the resumission Job sends only the failed page.
+        """
+        later_sends = [job for job in self.order.jobs.all() if job.pk > self.pk] if self.order_id else []
+        carried_later = {
+            job_translation.translation_id for job in later_sends for job_translation in job.job_translations.all()
+        }
+        still_with_translators = (
+            set()
+            if self.status in UNTRANSLATED_STATUSES
+            else {job_file.translation_source_id for job_file in self.files.all() if job_file.file_uri}
+        )
+        # Walks rows rather than filtering in the database, to take advantage of
+        # prefetches.
+        return [
+            job_translation.translation
+            for job_translation in self.job_translations.all()
+            if job_translation.imported_at is None
+            and job_translation.translation.enabled
+            and job_translation.translation.source_id not in still_with_translators
+            and job_translation.translation_id not in carried_later
+        ]
+
+    def pages_a_later_send_took_over(self) -> list[TranslationSource]:
+        sources_to_send = {translation.source_id for translation in self.translations_a_new_job_must_carry()}
+        return [source for source in self.pages_a_later_send_carries() if source.pk not in sources_to_send]
+
     @property
     def needs_a_new_job(self) -> bool:
-        """
-        Whether these translations can now only arrive via a new job.
-
-        A job blocked after its files reached Smartling is not one of those: its
-        locales can still land, and a second job would duplicate them.
-        """
-        return self.status in UNTRANSLATED_STATUSES or (self.sync_blocked and not self.translation_job_uid)
+        """Whether these translations can now only arrive via a new job."""
+        return self.status in UNTRANSLATED_STATUSES or (self.sync_blocked and self.push_is_incomplete)
 
     @classmethod
     def name_is_taken(cls, job_name: str) -> bool:
@@ -972,8 +1053,9 @@ class Job(SyncedModel):
                 files__content_hash=content_hash,
                 status__in=UNSYNCED_OR_PENDING_STATUSES,
             )
-            # Exclude Jobs that are blocked and never reached Smartling.
-            .exclude(sync_blocked=True, translation_job_uid="")
+            # Exclude Jobs that are blocked with something still to send:
+            # what never reached Smartling cannot come back from it.
+            .exclude(models.Q(sync_blocked=True) & (models.Q(translation_job_uid="") | models.Q(files__file_uri="")))
             .prefetch_related("translations", "files")
             .distinct()
             # A job that carries other pages belongs to a different order.
