@@ -16,6 +16,7 @@ from django.utils.translation import gettext_lazy as _
 from wagtail.permission_policies import ModelPermissionPolicy
 
 from .api.types import JobStatus
+from .constants import UNTRANSLATED_STATUSES
 from .models import Job
 from .utils import format_smartling_job_url
 
@@ -34,13 +35,17 @@ class SendRow:
     viewer_may_resubmit: bool
 
     @property
-    def blocked_before_sending(self) -> bool:
-        """Whether this send gave up before Smartling had the files."""
-        return self.job.sync_blocked and not self.job.translation_job_uid
+    def push_is_blocked(self) -> bool:
+        """Whether this send gave up with pages still to go to Smartling."""
+        return self.job.sync_blocked and self.job.push_is_incomplete
 
     @property
     def status_label(self) -> str | Promise:
-        if self.blocked_before_sending:
+        # A cancelled job is named for the cancelling, in the order the order's
+        # own badge reads these, so that the two cannot disagree about one job.
+        if self.job.status in UNTRANSLATED_STATUSES:
+            return self.job.get_status_display()
+        if self.push_is_blocked:
             return _("Submission failed")
         if self.job.status == JobStatus.UNSYNCED:
             # The stored value is "Unsynced", which names the field rather than
@@ -50,12 +55,12 @@ class SendRow:
 
     @property
     def error_message(self) -> str:
-        return self.job.last_sync_error if self.blocked_before_sending else ""
+        return self.job.last_sync_error if self.push_is_blocked else ""
 
     @property
     def failed_at(self):
         """When the send gave up, which is the only timestamp such a send has."""
-        return self.job.last_sync_error_at if self.blocked_before_sending else None
+        return self.job.last_sync_error_at if self.push_is_blocked else None
 
     @property
     def smartling_url(self) -> str:
@@ -73,6 +78,9 @@ def build_send_history(order: "Order", user) -> list[SendRow]:
     viewer_may_resubmit = ModelPermissionPolicy(Job).user_has_permission(user, "view")
     jobs = list(
         order.jobs.select_related("project", "user")
+        # A failed send reads its files, to say whether it got everything it
+        # was carrying to Smartling.
+        .prefetch_related("files")
         .annotate(
             # distinct, because the joins multiply each other's rows. The
             # locales are counted across the whole send.
