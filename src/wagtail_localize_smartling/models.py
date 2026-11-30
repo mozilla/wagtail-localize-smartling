@@ -13,7 +13,19 @@ from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
-from django.db.models import Case, Count, ExpressionWrapper, F, OuterRef, Q, QuerySet, Subquery, Value, When
+from django.db.models import (
+    Case,
+    Count,
+    Exists,
+    ExpressionWrapper,
+    F,
+    OuterRef,
+    Q,
+    QuerySet,
+    Subquery,
+    Value,
+    When,
+)
 from django.db.models.functions import Coalesce, Lower
 from django.urls import reverse
 from django.utils import timezone
@@ -213,8 +225,8 @@ def get_order_state_case() -> Case:
             Q(total_page_locale_pairs__gt=0) & Q(landed_page_locale_pairs=F("total_page_locale_pairs")),
             then=Value(OrderState.COMPLETE),
         ),
-        When(latest_job_blocked_before_sending=True, then=Value(OrderState.FAILED)),
         When(latest_job_status__in=UNTRANSLATED_STATUSES, then=Value(OrderState.CANCELLED)),
+        When(latest_job_push_is_blocked=True, then=Value(OrderState.FAILED)),
         When(landed_page_locale_pairs__gt=0, then=Value(OrderState.PARTIALLY_LANDED)),
         When(
             latest_job_status__in=AWAITING_AUTHORIZATION_STATUSES,
@@ -388,13 +400,13 @@ class Order(models.Model):
         landed_page_locale_pairs = page_locale_pairs.filter(imported_at__isnull=False)
         return queryset.annotate(
             latest_job_status=Subquery(latest_job.values("status")[:1]),
-            latest_job_blocked_before_sending=Subquery(
+            latest_job_push_is_blocked=Subquery(
                 latest_job.annotate(
-                    blocked_before_sending=ExpressionWrapper(
-                        Q(sync_blocked=True, translation_job_uid=""),
+                    push_is_blocked=ExpressionWrapper(
+                        Q(sync_blocked=True) & Job.push_is_incomplete_condition(),
                         output_field=models.BooleanField(),
                     )
-                ).values("blocked_before_sending")[:1]
+                ).values("push_is_blocked")[:1]
             ),
             total_page_locale_pairs=Coalesce(Subquery(cls._get_distinct_page_locale_pair_count(page_locale_pairs)), 0),
             landed_page_locale_pairs=Coalesce(
@@ -755,6 +767,18 @@ class Job(SyncedModel):
         # prefetched the files does not pay a query per job.
         job_files = list(self.files.all())
         return not job_files or any(not job_file.file_uri for job_file in job_files)
+
+    @staticmethod
+    def push_is_incomplete_condition() -> Q:
+        """
+        A database-version of the push_is_incomplete property.
+
+        An order's badge is annotated in SQL while every other caller reads the
+        property, so the two answering differently would show a state that no
+        action available to the editor can clear.
+        """
+        job_files = JobFile.objects.filter(job=OuterRef("pk"))
+        return Q(translation_job_uid="") | ~Q(Exists(job_files)) | Q(Exists(job_files.filter(file_uri="")))
 
     @property
     def needs_a_new_job(self) -> bool:

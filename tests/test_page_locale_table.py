@@ -206,6 +206,80 @@ def test_a_job_blocked_after_reaching_smartling_is_still_waiting(smartling_proje
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("keep_the_files", [True, False], ids=["file never uploaded", "no file at all"])
+def test_an_order_blocked_with_nothing_sent_has_failed(smartling_project, root_page, superuser, keep_the_files):
+    """
+    A job is given its Smartling uid before any file goes up, so a push that
+    stops in between leaves a job that holds a uid and has sent nothing.
+    """
+    order, job, source = _submitted_order_with_one_page(root_page, superuser)
+    job.sync_blocked = True
+    job.save(update_fields=["sync_blocked"])
+    if keep_the_files:
+        job.files.update(file_uri="")
+    else:
+        job.files.all().delete()
+
+    assert order.state == OrderState.FAILED
+    assert _get_annotated_state(order) == OrderState.FAILED.value
+
+
+@pytest.mark.django_db
+def test_an_unfinished_push_reads_the_same_in_python_and_in_db(smartling_project, root_page, superuser):
+    never_reached_smartling = _submitted_order_with_one_page(root_page, superuser)[1]
+    _set_job_state(never_reached_smartling, status=JobStatus.UNSYNCED)
+    # A job is given its uid before any file goes up, so one without a uid has
+    # really uploaded nothing. The files carry URIs here so that the missing
+    # uid is the only thing left for either reading to answer.
+    never_reached_smartling.files.update(file_uri="uploaded.po")
+
+    holds_no_files = _submitted_order_with_one_page(root_page, superuser)[1]
+    holds_no_files.files.all().delete()
+
+    nothing_uploaded = _submitted_order_with_one_page(root_page, superuser)[1]
+    nothing_uploaded.files.update(file_uri="")
+
+    part_uploaded = _submitted_order_with_pages(root_page, superuser, page_count=2).get_latest_job()
+    _set_job_state(part_uploaded, status=JobStatus.AWAITING_AUTHORIZATION)
+    part_uploaded.files.filter(pk=part_uploaded.files.first().pk).update(file_uri="")
+
+    everything_uploaded = _submitted_order_with_one_page(root_page, superuser)[1]
+
+    expected_to_be_incomplete = {
+        never_reached_smartling: True,
+        holds_no_files: True,
+        nothing_uploaded: True,
+        part_uploaded: True,
+        everything_uploaded: False,
+    }
+    incomplete_in_db = set(
+        wls_models.Job.objects.filter(wls_models.Job.push_is_incomplete_condition()).values_list("pk", flat=True)
+    )
+
+    for job, is_incomplete in expected_to_be_incomplete.items():
+        job.refresh_from_db()
+        assert job.push_is_incomplete is is_incomplete
+        assert (job.pk in incomplete_in_db) is is_incomplete
+
+
+@pytest.mark.django_db
+def test_an_order_cancelled_in_smartling_says_so_even_though_its_push_stopped(smartling_project, root_page, superuser):
+    """
+    A blocked job holding a uid keeps being polled, so Smartling can report it
+    cancelled long after the push stopped — and that is the later answer to
+    what became of the order.
+    """
+    order, job, source = _submitted_order_with_one_page(root_page, superuser)
+    job.sync_blocked = True
+    job.status = JobStatus.CANCELLED
+    job.save(update_fields=["sync_blocked", "status"])
+    job.files.update(file_uri="")
+
+    assert order.state == OrderState.CANCELLED
+    assert _get_annotated_state(order) == OrderState.CANCELLED.value
+
+
+@pytest.mark.django_db
 def test_an_order_that_landed_everywhere_is_complete_whatever_became_of_its_job(
     smartling_project, root_page, superuser
 ):
