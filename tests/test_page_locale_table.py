@@ -172,6 +172,51 @@ def test_a_blocked_job_turns_pending_cells_into_alerts(smartling_project, root_p
 
 
 @pytest.mark.django_db
+def test_a_blocked_job_keeps_the_pages_it_did_send_with_smartling(smartling_project, root_page, superuser):
+    """
+    A push that stopped part-way leaves pages on both sides of the line: the
+    ones already uploaded are with translators and will come back, and only
+    the rest are waiting on a send that will never happen.
+    """
+    order = _submitted_order_with_pages(root_page, superuser, page_count=2)
+    job = _set_job_state(order.get_latest_job(), status=JobStatus.AWAITING_AUTHORIZATION, blocked=True)
+    uploaded_file, stranded_file = job.files.order_by("pk")
+    stranded_file.file_uri = ""
+    stranded_file.save(update_fields=["file_uri"])
+
+    table = build_coverage_table(order)
+
+    rows = {row.order_item.translation_source_id: row for row in table.rows}
+    assert set(rows[uploaded_file.translation_source_id].cells.values()) == {CellState.WITH_SMARTLING}
+    assert set(rows[stranded_file.translation_source_id].cells.values()) == {CellState.NOT_TRANSLATED}
+
+
+@pytest.mark.django_db
+def test_a_page_the_cancelled_send_uploaded_is_not_in_flight_because_of_it(smartling_project, root_page, superuser):
+    """
+    Only the send a page is on now decides what its cell says. An earlier send
+    that uploaded the page and was then cancelled left nothing with a
+    translator, so it cannot keep the cell waiting.
+    """
+    order = _submitted_order_with_pages(root_page, superuser, page_count=2)
+    _set_job_state(order.get_latest_job(), status=JobStatus.CANCELLED)
+    resend = _set_job_state(
+        order.submit(user=superuser, job_name="Resend"),
+        status=JobStatus.AWAITING_AUTHORIZATION,
+        blocked=True,
+    )
+    uploaded_file, stranded_file = resend.files.order_by("pk")
+    stranded_file.file_uri = ""
+    stranded_file.save(update_fields=["file_uri"])
+
+    table = build_coverage_table(order)
+
+    rows = {row.order_item.translation_source_id: row for row in table.rows}
+    assert set(rows[uploaded_file.translation_source_id].cells.values()) == {CellState.WITH_SMARTLING}
+    assert set(rows[stranded_file.translation_source_id].cells.values()) == {CellState.NOT_TRANSLATED}
+
+
+@pytest.mark.django_db
 def test_a_locale_that_landed_before_a_resend_still_reads_as_landed(smartling_project, root_page, superuser):
     order, first_job, source = _submitted_order_with_one_page(root_page, superuser)
     french, german = target_locales()[:2]
