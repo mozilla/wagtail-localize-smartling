@@ -161,6 +161,27 @@ def test_a_landed_locale_and_a_pending_one(smartling_project, root_page, superus
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("status", [JobStatus.COMPLETED, JobStatus.CLOSED])
+def test_a_locale_a_finished_job_never_delivered_stops_waiting(smartling_project, root_page, superuser, status):
+    """
+    Translations are imported as a job's status leaves the pending ones, and a
+    later sweep of the same job finds no change to act on. A locale missing
+    from that one import is missing for good, however healthy the job looks.
+    """
+    order, job, source = _submitted_order_with_one_page(root_page, superuser)
+    french, german = target_locales()[:2]
+    landed = job.job_translations.get(translation__target_locale=french)
+    landed.imported_at = timezone.now()
+    landed.save(update_fields=["imported_at"])
+    _set_job_state(job, status=status)
+
+    table = build_coverage_table(order)
+
+    assert table.rows[0].cells[french.pk] == CellState.LANDED
+    assert table.rows[0].cells[german.pk] == CellState.NOT_TRANSLATED
+
+
+@pytest.mark.django_db
 @pytest.mark.parametrize("status,blocked", [(JobStatus.CANCELLED, False), (JobStatus.UNSYNCED, True)])
 def test_a_blocked_job_turns_pending_cells_into_alerts(smartling_project, root_page, superuser, status, blocked):
     order, job, source = _submitted_order_with_one_page(root_page, superuser)

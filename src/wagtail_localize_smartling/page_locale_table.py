@@ -14,7 +14,7 @@ from django.utils.functional import Promise
 from django.utils.translation import gettext_lazy as _
 from wagtail.models import Locale
 
-from .constants import UNTRANSLATED_STATUSES
+from .constants import UNSYNCED_OR_PENDING_STATUSES
 from .models import JobFile, JobTranslation
 from .settings import settings as smartling_settings
 
@@ -206,7 +206,9 @@ def _get_sent_page_locale_states(order: "Order") -> dict[tuple[int, int], CellSt
         else:
             job = job_translation.job
             page_reached_smartling = (job.pk, translation.source_id) in pages_that_reached_smartling
-            nothing_will_arrive = job.status in UNTRANSLATED_STATUSES or (
+            # Translations are imported as a job's status leaves the pending
+            # ones, so a job already past them delivers nothing further.
+            nothing_will_arrive = job.status not in UNSYNCED_OR_PENDING_STATUSES or (
                 job.sync_blocked and not page_reached_smartling
             )
             states[key] = CellState.NOT_TRANSLATED if nothing_will_arrive else CellState.WITH_SMARTLING
