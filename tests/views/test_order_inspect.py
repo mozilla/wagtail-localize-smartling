@@ -159,6 +159,24 @@ def test_a_send_blocked_before_smartling_saw_it_is_not_reported_as_unsynced(clie
     assert resubmit_url(job) not in content
 
 
+def test_a_send_blocked_with_its_files_still_unsent_reports_the_failure(client, superuser, root_page):
+    page = InfoPageFactory(parent=root_page, title="Firefox release notes")
+    order, job = submitted_order_with_one_page(
+        page, superuser, status=JobStatus.AWAITING_AUTHORIZATION, files__pushed=False
+    )
+    job.record_sync_failure(ValueError("file rejected by Smartling"), permanent=True, pushing=True)
+    client.force_login(superuser)
+
+    content = client.get(inspect_url(order)).content.decode()
+
+    # Scoped to the send's own row: the order badge above it says the same
+    # thing, and would pass this on its own.
+    send = text_of(content, ".order-history__table tbody td")
+    assert "Submission failed" in send
+    assert "file rejected by Smartling" in send
+    assert "gave up" in send
+
+
 def test_the_landed_count_is_shown(client, superuser, root_page):
     page = InfoPageFactory(parent=root_page, title="Firefox release notes")
     order, job = submitted_order_with_one_page(page, superuser)
@@ -205,6 +223,84 @@ def test_the_submitted_screen_same_db_query_count_whatever_its_size(client, supe
         return len(queries)
 
     assert query_count_for(page_count=2, send_count=1) == query_count_for(page_count=8, send_count=3)
+
+
+def test_a_send_blocked_after_its_files_got_out_is_not_a_failed_submission(client, superuser, root_page):
+    page = InfoPageFactory(parent=root_page, title="Firefox release notes")
+    order, job = submitted_order_with_one_page(page, superuser, status=JobStatus.IN_PROGRESS)
+    job.record_sync_failure(ValueError("Smartling timed out"), permanent=True, pushing=True)
+    client.force_login(superuser)
+
+    content = client.get(inspect_url(order)).content.decode()
+
+    send = text_of(content, ".order-history__table tbody td")
+    assert "In progress" in send
+    assert "Submission failed" not in send
+
+
+def test_a_cancelled_send_is_not_relabelled_as_a_failure(client, superuser, root_page):
+    pages = [InfoPageFactory(parent=root_page, title=f"Release notes {number}") for number in range(2)]
+    order, job = submitted_order_with_pages(pages, superuser, status=JobStatus.CANCELLED)
+    stranded = job.files.order_by("pk").last()
+    stranded.file_uri = ""
+    stranded.save(update_fields=["file_uri"])
+    job.record_sync_failure(ValueError("file rejected by Smartling"), permanent=True, pushing=True)
+    client.force_login(superuser)
+
+    content = client.get(inspect_url(order)).content.decode()
+
+    send = text_of(content, ".order-history__table tbody td")
+    assert "Cancelled" in send
+    assert "Submission failed" not in send
+    assert "Cancelled" in text_of(content, ".order-screen__intro .w-status")
+
+
+@pytest.mark.parametrize(
+    "job_kwargs,expected_label",
+    [
+        ({"status": JobStatus.IN_PROGRESS}, "In progress"),
+        ({"synced": False, "unsynced": True, "status": JobStatus.UNSYNCED}, "Not yet sent to Smartling"),
+    ],
+)
+def test_a_send_that_has_not_failed_reads_its_own_status(client, superuser, root_page, job_kwargs, expected_label):
+    page = InfoPageFactory(parent=root_page, title="Firefox release notes")
+    order, job = submitted_order_with_one_page(page, superuser, **job_kwargs)
+    client.force_login(superuser)
+
+    content = client.get(inspect_url(order)).content.decode()
+
+    send = text_of(content, ".order-history__table tbody td")
+    assert expected_label in send
+    assert "Submission failed" not in send
+
+
+def test_the_submitted_screen_same_db_query_count_however_many_sends_failed(client, superuser, root_page):
+    """A failed send reads its files to say whether any of them got out."""
+    client.force_login(superuser)
+
+    def blocked_send(order, page, sources=None):
+        job = JobFactory(
+            source_instance=page,
+            order=order,
+            user=superuser,
+            files=sources,
+            synced=True,
+            files__pushed=False,
+        )
+        job.record_sync_failure(ValueError("file rejected by Smartling"), permanent=True, pushing=True)
+        return job
+
+    def query_count_for(send_count: int) -> int:
+        page = InfoPageFactory(parent=root_page, title=f"Page behind {send_count} failed sends")
+        order = OrderFactory(created_by=superuser)
+        sources = add_pages_to(order, [page], superuser)
+        for _ in range(send_count):
+            blocked_send(order, page, sources)
+        with CaptureQueriesContext(connection) as queries:
+            client.get(inspect_url(order))
+        return len(queries)
+
+    assert query_count_for(send_count=1) == query_count_for(send_count=3)
 
 
 def test_an_order_with_no_due_date_does_not_report_one_called_none(client, superuser, root_page):
