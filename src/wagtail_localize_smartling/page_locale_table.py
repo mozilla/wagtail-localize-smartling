@@ -15,6 +15,8 @@ from django.utils.functional import Promise
 from django.utils.translation import gettext_lazy as _
 from wagtail.models import Locale, Page
 
+from .constants import UNSYNCED_OR_PENDING_STATUSES
+from .models import JobFile, JobTranslation
 from .settings import settings as smartling_settings
 from .utils import get_snippet_admin_url
 
@@ -216,8 +218,11 @@ def _get_ordered_page_locale_states(items: "list[OrderItem]") -> dict[tuple[int,
 
 def _get_sent_page_locale_states(order: "Order") -> dict[tuple[int, int], CellState]:
     """What every send of this order did with each page and locale."""
-    # Imported here because models.py imports this module for the order state.
-    from .models import JobTranslation
+    # One lookup for the whole order, so that a row costs no db query of its own.
+    # A file carries a URI from the moment Smartling accepts its upload.
+    pages_that_reached_smartling = set(
+        JobFile.objects.filter(job__order=order).exclude(file_uri="").values_list("job_id", "translation_source_id")
+    )
 
     states: dict[tuple[int, int], CellState] = {}
     job_translations = (
@@ -229,10 +234,13 @@ def _get_sent_page_locale_states(order: "Order") -> dict[tuple[int, int], CellSt
         if job_translation.imported_at is not None:
             states[key] = CellState.LANDED
         else:
-            # A clock on a job nothing will revive tells the editor to keep
-            # waiting for something that will never arrive — but a job blocked
-            # after its files reached Smartling can still deliver these locales.
-            job_is_dead = job_translation.job.needs_a_new_job
-            states[key] = CellState.NOT_TRANSLATED if job_is_dead else CellState.WITH_SMARTLING
+            job = job_translation.job
+            page_reached_smartling = (job.pk, translation.source_id) in pages_that_reached_smartling
+            # Translations are imported as a job's status leaves the pending
+            # ones, so a job already past them delivers nothing further.
+            nothing_will_arrive = job.status not in UNSYNCED_OR_PENDING_STATUSES or (
+                job.sync_blocked and not page_reached_smartling
+            )
+            states[key] = CellState.NOT_TRANSLATED if nothing_will_arrive else CellState.WITH_SMARTLING
 
     return states
