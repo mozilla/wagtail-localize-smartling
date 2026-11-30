@@ -6,6 +6,7 @@ from django.contrib.messages import get_messages
 from django.urls import reverse
 from django.utils import timezone
 from pytest_django.asserts import assertRedirects
+from wagtail_localize.models import Translation
 
 from wagtail_localize_smartling.api.types import JobStatus
 from wagtail_localize_smartling.models import Job, Order
@@ -37,6 +38,21 @@ def cancelled_smartling_job(smartling_job):
     smartling_job.status = JobStatus.CANCELLED
     smartling_job.save(update_fields=["status"])
     return smartling_job
+
+
+def job_partially_pushed_and_blocked(job):
+    """Leave a job as a push that stopped between its two files."""
+    now = timezone.now()
+    job.status = JobStatus.AWAITING_AUTHORIZATION
+    job.translation_job_uid = job.translation_job_uid or f"half-pushed-job-{job.pk}"
+    job.first_synced_at = job.first_synced_at or now
+    job.last_synced_at = now
+    job.save(update_fields=["status", "translation_job_uid", "first_synced_at", "last_synced_at"])
+    uploaded, stranded = job.files.order_by("pk")
+    uploaded.file_uri = f"uploaded-{uploaded.pk}.po"
+    uploaded.save(update_fields=["file_uri"])
+    job.record_sync_failure(ValueError("file rejected by Smartling"), permanent=True, pushing=True)
+    return uploaded, stranded
 
 
 def test_get_resubmit_job_view_denied_if_job_not_in_untranslated_status(client, superuser, smartling_job):
@@ -163,6 +179,106 @@ def test_a_page_whose_locales_all_landed_is_left_out_of_the_resend(client, super
     assert new_job.files.count() == 1
     assert finished_source.pk not in set(new_job.files.values_list("translation_source_id", flat=True))
     assert finished_source.object_repr in reported_messages(response)
+
+
+def test_a_page_already_at_smartling_is_not_sent_a_second_time(client, superuser, root_page, smartling_project):
+    order = submit_order_of_pages(root_page, superuser, page_count=2)
+    job = order.jobs.get()
+    uploaded, stranded = job_partially_pushed_and_blocked(job)
+    client.force_login(superuser)
+
+    response = client.post(resubmit_url(job), {"job_name": "Second attempt"})
+
+    new_job = order.jobs.exclude(pk=job.pk).get()
+    assert set(new_job.files.values_list("translation_source_id", flat=True)) == {stranded.translation_source_id}
+    assert (
+        f"1 page is still with Smartling from the previous send and was not sent again: "
+        f"{uploaded.translation_source.object_repr}." in reported_messages(response)
+    )
+    assert "had already been translated" not in reported_messages(response)
+
+
+def test_what_a_half_pushed_job_leaves_for_its_replacement(client, superuser, root_page, smartling_project):
+    order = submit_order_of_pages(root_page, superuser, page_count=2)
+    job = order.jobs.get()
+    uploaded, stranded = job_partially_pushed_and_blocked(job)
+
+    assert list(job.pages_still_with_translators()) == [uploaded.translation_source]
+    assert set(job.translations_to_send_again().values_list("source", flat=True)) == {stranded.translation_source_id}
+
+
+def test_a_page_that_came_back_is_not_called_still_with_smartling(client, superuser, root_page, smartling_project):
+    order = submit_order_of_pages(root_page, superuser, page_count=2)
+    job = order.jobs.get()
+    uploaded, stranded = job_partially_pushed_and_blocked(job)
+    job.job_translations.filter(translation__source=uploaded.translation_source).update(imported_at=timezone.now())
+    client.force_login(superuser)
+
+    response = client.post(resubmit_url(job), {"job_name": "Second attempt"})
+
+    assert list(job.pages_still_with_translators()) == []
+    assert "still with Smartling" not in reported_messages(response)
+    assert uploaded.translation_source.object_repr in reported_messages(response)
+    assert "had already been translated" in reported_messages(response)
+
+
+def test_the_confirmation_screen_counts_only_what_will_be_sent(client, superuser, root_page, smartling_project):
+    order = submit_order_of_pages(root_page, superuser, page_count=2)
+    job = order.jobs.get()
+    uploaded, stranded = job_partially_pushed_and_blocked(job)
+    client.force_login(superuser)
+
+    response = client.get(resubmit_url(job))
+
+    assert response.context["page_count"] == 1
+    assert str(stranded.translation_source) not in response.context["locale_names"]
+    assert uploaded.translation_source.object_repr not in response.content.decode()
+
+
+def test_a_send_whose_only_outstanding_pages_are_at_smartling_offers_no_resend(
+    client, superuser, root_page, smartling_project
+):
+    order = submit_order_of_pages(root_page, superuser, page_count=2)
+    job = order.jobs.get()
+    uploaded, stranded = job_partially_pushed_and_blocked(job)
+    Translation.objects.filter(source=stranded.translation_source).update(enabled=False)
+    client.force_login(superuser)
+
+    response = client.get(resubmit_url(job))
+
+    assert "nothing left to send" in reported_messages(response)
+    assert "already been translated" not in reported_messages(response)
+    assert order.jobs.count() == 1
+
+
+def test_a_cancelled_job_is_sent_again_in_full_however_much_of_it_got_out(
+    client, superuser, root_page, smartling_project
+):
+    order = submit_order_of_pages(root_page, superuser, page_count=2)
+    job = order.jobs.get()
+    cancel_at_smartling(job)
+    job.files.update(file_uri="uploaded.po")
+    client.force_login(superuser)
+
+    client.post(resubmit_url(job), {"job_name": "Second attempt"})
+
+    new_job = order.jobs.exclude(pk=job.pk).get()
+    assert new_job.files.count() == 2
+
+
+def test_a_half_pushed_job_cannot_be_resubmitted_once_its_replacement_exists(
+    client, superuser, root_page, smartling_project
+):
+    order = submit_order_of_pages(root_page, superuser, page_count=2)
+    job = order.jobs.get()
+    job_partially_pushed_and_blocked(job)
+    client.force_login(superuser)
+    client.post(resubmit_url(job), {"job_name": "Second attempt"})
+
+    response_third_attempt = client.post(resubmit_url(job), {"job_name": "Third attempt"})
+
+    assertRedirects(response_third_attempt, WAGTAIL_ADMIN_HOME)
+    assert order.jobs.count() == 2
 
 
 def test_a_submission_blocked_before_it_reached_smartling_can_be_resubmitted(

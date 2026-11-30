@@ -132,9 +132,7 @@ class SmartlingResubmitJobView(  # pyright: ignore[reportIncompatibleMethodOverr
             return permission_denied(request)
 
         self.orders_report_url = reverse("wagtail_localize_smartling_jobs:index")
-        if not self.object.pending_translations().exists():
-            # Every locale this send was carrying has arrived since, so a new
-            # job would have nothing to put in its files.
+        if not self.object.translations_to_send_again().exists():
             return self.nothing_left_to_send(request)
 
         return super().dispatch(request, *args, **kwargs)
@@ -151,11 +149,17 @@ class SmartlingResubmitJobView(  # pyright: ignore[reportIncompatibleMethodOverr
             return self.render_to_response(self.get_context_data(form=form))
 
         order = self.object.order
+        still_with_translators = list(self.object.pages_still_with_translators())
         try:
             order.submit(
                 user=request.user,
                 job_name=form.cleaned_data["job_name"],
-                translations=self.object.pending_translations(),
+                # Held back rather than dropped by submit(), so that they are
+                # not reported as pages that have already been translated.
+                items=order.order_items.exclude(translation_source__in=still_with_translators).select_related(
+                    "translation_source"
+                ),
+                translations=self.object.translations_to_send_again(),
             )
         except ValueError:
             # A locale stopped, or landed, between opening this screen and
@@ -182,6 +186,21 @@ class SmartlingResubmitJobView(  # pyright: ignore[reportIncompatibleMethodOverr
                 % {"count": len(order.dropped_order_items), "pages": order.dropped_page_names},
             )
 
+        if still_with_translators:
+            messages.info(
+                request,
+                ngettext(
+                    "%(count)d page is still with Smartling from the previous send and was not sent again: %(pages)s.",
+                    "%(count)d pages are still with Smartling from the previous send and were not sent again: "
+                    "%(pages)s.",
+                    len(still_with_translators),
+                )
+                % {
+                    "count": len(still_with_translators),
+                    "pages": ", ".join(source.object_repr for source in still_with_translators),
+                },
+            )
+
         return redirect(self.get_success_url())
 
     def get_success_url(self):
@@ -190,7 +209,7 @@ class SmartlingResubmitJobView(  # pyright: ignore[reportIncompatibleMethodOverr
     def nothing_left_to_send(self, request):
         messages.info(
             request,
-            _("'%(name)s' has nothing left to send: every page in it has already been translated.")
+            _("'%(name)s' has nothing left to send: every page in it has been translated or is still with Smartling.")
             % {"name": self.object.order.name},
         )
         return redirect(self.get_success_url())
@@ -198,7 +217,7 @@ class SmartlingResubmitJobView(  # pyright: ignore[reportIncompatibleMethodOverr
     def get_context_data(self, **kwargs):
         context = super().get_context_data(object=self.object, **kwargs)
         context["view"] = self
-        pending = self.object.pending_translations()
+        pending = self.object.translations_to_send_again()
         context["order"] = self.object.order
         context["page_count"] = pending.values("source").distinct().count()
         context["locale_names"] = ", ".join(

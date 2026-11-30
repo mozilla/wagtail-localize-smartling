@@ -812,6 +812,16 @@ class Job(SyncedModel):
             enabled=True,
         )
 
+    def pages_still_with_translators(self) -> "QuerySet[TranslationSource]":
+        if self.status in UNTRANSLATED_STATUSES:
+            return TranslationSource.objects.none()
+        return TranslationSource.objects.filter(
+            pk__in=self.files.exclude(file_uri="").values("translation_source")
+        ).filter(pk__in=self.pending_translations().values("source"))
+
+    def translations_to_send_again(self) -> "QuerySet[Translation]":
+        return self.pending_translations().exclude(source__in=self.pages_still_with_translators())
+
     @property
     def needs_a_new_job(self) -> bool:
         """Whether these translations can now only arrive via a new job."""
