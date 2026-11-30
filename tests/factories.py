@@ -102,11 +102,20 @@ class JobFactory(factory.django.DjangoModelFactory):
         if not create:
             return
 
+        # A file carries a URI only once Smartling has accepted its bytes, so
+        # `pushed` is what separates a job whose upload finished from one whose
+        # upload never ran or stopped part-way.
+        pushed = kwargs.pop("pushed", False)
+
         # `extracted is not None` for the same reason as the hook below:
         # files=[] means "no files", not "the default one".
         sources = extracted if extracted is not None else [obj.translation_source]
         for translation_source in sources:
-            wls_models.JobFile.objects.create(job=obj, translation_source=translation_source)
+            wls_models.JobFile.objects.create(
+                job=obj,
+                translation_source=translation_source,
+                file_uri=f"job_{obj.pk}_ts_{translation_source.pk}.po" if pushed else "",
+            )
 
     @factory.post_generation
     def translations(obj: wls_models.Job, create: bool, extracted: Any, **kwargs):  # pyright: ignore[reportGeneralTypeIssues]
