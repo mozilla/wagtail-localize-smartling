@@ -231,11 +231,17 @@ class SmartlingResubmitJobView(  # pyright: ignore[reportIncompatibleMethodOverr
         context["view"] = self
         pending = self.object.translations_a_new_job_must_carry()
         context["order"] = self.object.order
-        context["page_count"] = len({translation.source_id for translation in pending})
-        context["locale_names"] = ", ".join(
-            str(locale)
-            for locale in Locale.objects.filter(pk__in={translation.target_locale_id for translation in pending})
+        context["page_count"] = len(
+            {
+                translation.source_id  # pyright: ignore[reportAttributeAccessIssue]
+                for translation in pending
+            }
         )
+        locale_ids = {
+            translation.target_locale_id  # pyright: ignore[reportAttributeAccessIssue]
+            for translation in pending
+        }
+        context["locale_names"] = ", ".join(str(locale) for locale in Locale.objects.filter(pk__in=locale_ids))
         if smartling_url := smartling_job_url(self.object):
             context["view_url"] = format_html(
                 '<a href="{}" title="Reference {}" target="_blank">{}</a>',

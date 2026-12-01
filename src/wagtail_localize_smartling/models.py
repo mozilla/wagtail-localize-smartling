@@ -100,6 +100,8 @@ class JobTranslation(models.Model):
     imported_at = models.DateTimeField(null=True, editable=False)
     content_hash = models.CharField(max_length=64, blank=True, editable=False)
 
+    translation_id: int
+
     class Meta:
         unique_together = ["job", "translation"]
 
@@ -891,7 +893,10 @@ class Job(SyncedModel):
         ]
 
     def pages_a_later_send_took_over(self) -> list[TranslationSource]:
-        sources_to_send = {translation.source_id for translation in self.translations_a_new_job_must_carry()}
+        sources_to_send = {
+            translation.source_id  # pyright: ignore[reportAttributeAccessIssue]
+            for translation in self.translations_a_new_job_must_carry()
+        }
         return [source for source in self.pages_a_later_send_carries() if source.pk not in sources_to_send]
 
     @property
