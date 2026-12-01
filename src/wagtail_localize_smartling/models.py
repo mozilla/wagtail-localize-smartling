@@ -223,6 +223,11 @@ ORDER_STATES_NEEDING_ATTENTION = (OrderState.FAILED, OrderState.CANCELLED)
 
 def get_order_state_case() -> Case:
     """Return the Case() object to determine the Order's state."""
+    # We explicitly order in a particular way here, based on what the user can
+    # expect: not sent first, then terminal states, then progress states. When
+    # an order state might be confusing (for example, cancelled order that
+    # completed most pages), we show the state that indicates what can be done
+    # (in this example, 'Cancelled', so the user isn't left waiting on the order).
     return Case(
         When(submitted_at__isnull=True, then=Value(OrderState.NOT_SENT)),
         When(latest_job_status__isnull=True, then=Value(OrderState.NOT_SENT)),
@@ -464,6 +469,27 @@ class Order(models.Model):
     @property
     def state_label(self) -> str | Promise:
         return self.state.label
+
+    @property
+    def landed_label(self) -> str:
+        """How much of this order has come back, as "1 of 2", or "" when it holds no page-locale pairs."""
+        landed = getattr(self, "landed_page_locale_pairs", None)
+        total = getattr(self, "total_page_locale_pairs", None)
+        if landed is None or total is None:
+            if self.pk is None:
+                return ""
+            counts = (
+                self.annotate_state(Order.objects.filter(pk=self.pk))
+                .values("landed_page_locale_pairs", "total_page_locale_pairs")
+                .get()
+            )
+            landed, total = counts["landed_page_locale_pairs"], counts["total_page_locale_pairs"]
+
+        if not total:
+            # We avoid showing "0 of 0" for drafts and other scenarios.
+            return ""
+
+        return _("%(landed)s of %(total)s") % {"landed": landed, "total": total}
 
     def suggested_job_name(self) -> str:
         """
