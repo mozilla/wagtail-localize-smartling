@@ -5,10 +5,11 @@ from typing import cast
 import django_filters
 
 from django.contrib.auth import get_user_model
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db.models import Count, OuterRef, Subquery
 from django.db.models.functions import Coalesce
-from django.shortcuts import redirect
+from django.http import Http404
+from django.shortcuts import get_object_or_404, redirect
 from django.utils.functional import cached_property
 from django.utils.translation import gettext_lazy as _
 from django.utils.translation import ngettext
@@ -139,9 +140,7 @@ class OrderEditView(generic.EditView):
         return context
 
     def post(self, request, *args, **kwargs):
-        # A value that is not a pk at all is a malformed request, not a removal,
-        # and the ordinary form handling answers it with the screen again.
-        if (item_pk := request.POST.get("action-remove-item", "")).isdigit():
+        if item_pk := request.POST.get("action-remove-item"):
             return self._remove_page(request, item_pk)
 
         return super().post(request, *args, **kwargs)
@@ -207,18 +206,21 @@ class OrderEditView(generic.EditView):
     def _remove_page(self, request, item_pk):
         self.object = self.get_object()
 
-        removed_count = OrderItem.objects.filter(order=self.object, pk=item_pk).delete()[0]
-        if removed_count:
-            # Only on a real removal: a second tab clicking the same row would
-            # otherwise be told about a page it did not remove.
-            messages.info(
-                request,
-                _(
-                    "Removing a page from this order does not delete the translation that was already "
-                    "created for it in Wagtail. It only stops that page from being sent to Smartling "
-                    "with this order."
-                ),
-            )
+        try:
+            order_item = get_object_or_404(self.object.order_items, pk=item_pk)
+        except (ValueError, ValidationError):
+            # A value the pk field cannot hold names no item on this order.
+            raise Http404 from None
+
+        order_item.delete()
+        messages.info(
+            request,
+            _(
+                "Removing a page from this order does not delete the translation that was already "
+                "created for it in Wagtail. It only stops that page from being sent to Smartling "
+                "with this order."
+            ),
+        )
         return redirect(self.get_edit_url())
 
 

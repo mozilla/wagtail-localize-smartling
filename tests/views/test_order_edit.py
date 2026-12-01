@@ -32,6 +32,12 @@ def text_of(content: str, selector: str) -> str:
     return " ".join(element.get_text().split())
 
 
+def post_expecting_not_found(client, *, url, data):
+    # The test app's LocaleMiddleware answers an unprefixed 404 by redirecting
+    # to the /en/ URL, which is a 404 of its own.
+    return client.post(url, data, follow=True)
+
+
 def reported_messages(response) -> str:
     return " ".join(str(message) for message in response.context["messages"])
 
@@ -191,28 +197,27 @@ def test_the_draft_screen_same_db_query_count_whatever_its_size(client, superuse
     assert count_queries_for(eight_pages) == count_queries_for(two_pages)
 
 
-def test_a_malformed_removal_is_refused_rather_than_crashing(client, superuser, root_page):
+def test_a_malformed_removal_is_not_found_rather_than_crashing(client, superuser, root_page):
     page = InfoPageFactory(parent=root_page, title="Firefox release notes")
     order = draft_order_with_one_page(page, superuser)
     client.force_login(superuser)
 
-    response = client.post(edit_url(order), {"action-remove-item": "not-a-pk"})
+    response = post_expecting_not_found(client, url=edit_url(order), data={"action-remove-item": "not-a-pk"})
 
-    assert response.status_code == 200
+    assert response.status_code == 404
     assert order.order_items.count() == 1
 
 
-def test_removing_a_page_that_is_not_on_this_order_removes_nothing_and_says_nothing(client, superuser, root_page):
-    """Two tabs on one draft: the second click must not claim a removal that never happened."""
+def test_removing_a_page_that_is_not_on_this_order_is_not_found(client, superuser, root_page):
     order = draft_order_with_one_page(InfoPageFactory(parent=root_page, title="Firefox release notes"), superuser)
     other_order = draft_order_with_one_page(InfoPageFactory(parent=root_page, title="Another order"), superuser)
     other_item = other_order.order_items.get()
     client.force_login(superuser)
 
-    response = client.post(edit_url(order), {"action-remove-item": str(other_item.pk)}, follow=True)
+    response = post_expecting_not_found(client, url=edit_url(order), data={"action-remove-item": str(other_item.pk)})
 
+    assert response.status_code == 404
     assert other_order.order_items.count() == 1
-    assert "does not delete the translation" not in reported_messages(response)
 
 
 def test_a_page_left_out_of_the_send_is_not_called_already_translated(client, superuser, root_page, smartling_project):
