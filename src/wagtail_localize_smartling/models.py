@@ -218,6 +218,11 @@ class OrderState(models.TextChoices):
 
 def get_order_state_case() -> Case:
     """Return the Case() object to determine the Order's state."""
+    # We explicitly order in a particular way here, based on what the user can
+    # expect: not sent first, then terminal states, then progress states. When
+    # an order state might be confusing (for example, cancelled order that
+    # completed most pages), we show the state that indicates what can be done
+    # (in this example, 'Cancelled', so the user isn't left waiting on the order).
     return Case(
         When(submitted_at__isnull=True, then=Value(OrderState.NOT_SENT)),
         When(latest_job_status__isnull=True, then=Value(OrderState.NOT_SENT)),
