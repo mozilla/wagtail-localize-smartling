@@ -31,6 +31,14 @@
     max-width: 50rem;
 }
 
+body:not(.side-panel-open):not(.minimap-open) .w-form-width:has(> .order-coverage-panel) {
+    max-width: none;
+}
+
+.w-form-width:has(> .order-coverage-panel) > .w-panel:not(.order-coverage-panel) {
+    max-width: 840px;
+}
+
 .order-coverage {
     overflow-x: auto;
 }
