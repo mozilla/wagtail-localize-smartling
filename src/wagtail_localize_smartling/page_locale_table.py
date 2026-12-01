@@ -24,31 +24,22 @@ if TYPE_CHECKING:
 
 
 class CellState(enum.Enum):
-    WILL_BE_SENT = "will-be-sent"
-    LANDED = "landed"
-    WITH_SMARTLING = "with-smartling"
-    NOT_TRANSLATED = "not-translated"
-    NOT_REQUESTED = "not-requested"
+    # Each member carries its own label and icon.
+    label: str | Promise
+    icon_name: str
 
-    @property
-    def label(self) -> str | Promise:
-        return {
-            CellState.WILL_BE_SENT: _("will be sent"),
-            CellState.LANDED: _("landed in Wagtail"),
-            CellState.WITH_SMARTLING: _("with Smartling"),
-            CellState.NOT_TRANSLATED: _("not translated"),
-            CellState.NOT_REQUESTED: _("not requested"),
-        }[self]
+    WILL_BE_SENT = "will-be-sent", _("will be sent"), "arrow-right"
+    LANDED = "landed", _("landed in Wagtail"), "check"
+    WITH_SMARTLING = "with-smartling", _("with Smartling"), "time"
+    NOT_TRANSLATED = "not-translated", _("not translated"), "warning"
+    NOT_REQUESTED = "not-requested", _("not requested"), "minus"
 
-    @property
-    def icon_name(self) -> str:
-        return {
-            CellState.WILL_BE_SENT: "arrow-right",
-            CellState.LANDED: "check",
-            CellState.WITH_SMARTLING: "time",
-            CellState.NOT_TRANSLATED: "warning",
-            CellState.NOT_REQUESTED: "minus",
-        }[self]
+    def __new__(cls, value: str, label: str | Promise, icon_name: str) -> "CellState":
+        member = object.__new__(cls)
+        member._value_ = value
+        member.label = label
+        member.icon_name = icon_name
+        return member
 
 
 @dataclasses.dataclass
