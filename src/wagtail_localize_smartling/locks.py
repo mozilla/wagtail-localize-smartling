@@ -3,14 +3,14 @@ from copy import copy
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q
 from django.utils.html import format_html
 from django.utils.translation import gettext as _
 from wagtail.locks import BaseLock
 from wagtail.models import Page
 
 from .constants import UNSYNCED_OR_PENDING_STATUSES
-from .models import JobTranslation
+from .models import JobFile, JobTranslation
 
 
 if TYPE_CHECKING:
@@ -39,6 +39,11 @@ class PendingTranslationState:
 
 def _rows_for(object_ids, locale_ids):
     """The pending JobTranslation rows for `object_ids`, touching `locale_ids`."""
+    own_file_was_never_sent = JobFile.objects.filter(
+        job=OuterRef("job"),
+        translation_source=OuterRef("translation__source"),
+        file_uri="",
+    )
     return (
         JobTranslation.objects.filter(
             Q(translation__source__locale_id__in=locale_ids) | Q(translation__target_locale_id__in=locale_ids),
@@ -47,8 +52,7 @@ def _rows_for(object_ids, locale_ids):
             translation__enabled=True,
             translation__source__object_id__in=object_ids,
         )
-        # Exclude jobs that never reached Smartling, and are blocked.
-        .exclude(job__sync_blocked=True, job__translation_job_uid="")
+        .exclude(Q(job__sync_blocked=True) & (Q(job__translation_job_uid="") | Q(Exists(own_file_was_never_sent))))
         .select_related("translation__source", "translation__target_locale")
         # The content_json has a lot of data, and is currently not used, so we
         # defer it.

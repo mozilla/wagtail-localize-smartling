@@ -59,7 +59,7 @@ def register_file_upload_to_batch(responses, settings, *, succeeds: bool, batch_
         body = {
             "response": {
                 "code": "VALIDATION_ERROR",
-                "data": [{"key": "some upload key", "message": "some upload message", "details": "some details"}],
+                "errors": [{"key": "file", "message": "no strings to translate"}],
             }
         }
         status = 400
@@ -283,13 +283,18 @@ class TestImportTranslationForLocale:
         disable_signals,
     ):
         """Test importing a single locale's translation."""
-        smartling_download_translation_for_locale("fr")
-
         translation = smartling_job.translations.first()
+        smartling_download_translation_for_locale(
+            "fr", po_content=po_with_same_answer_for_each_string(translation.source, "Bonjour")
+        )
+
         _import_translation_for_locale(smartling_job, smartling_job.files.get(), translation, "fr")
 
-        # The translation should have been imported (import_po was called)
-        # We can verify by checking that no exception was raised
+        string_translations = StringTranslation.objects.filter(
+            context__object_id=translation.source.object_id, locale=translation.target_locale
+        )
+        assert string_translations.exists()
+        assert {st.tool_name for st in string_translations} == {"Smartling"}
 
 
 class TestSanitizePoContent:
@@ -362,7 +367,7 @@ class TestPushIsIncomplete:
         assert JobFactory(source_instance=root_page, unsynced=True).push_is_incomplete
 
     def test_a_job_whose_upload_never_landed_is_incomplete(self, root_page):
-        job = JobFactory(source_instance=root_page, synced=True)
+        job = JobFactory(source_instance=root_page, synced=True, files__pushed=False)
         assert job.push_is_incomplete
 
     def test_a_job_with_only_some_of_its_files_uploaded_is_incomplete(self, root_page):
@@ -374,9 +379,21 @@ class TestPushIsIncomplete:
 
         assert job.push_is_incomplete
 
-    def test_a_job_with_every_file_uploaded_is_complete(self, root_page):
+    def test_a_job_holding_no_files_is_incomplete(self, root_page):
         job = JobFactory(source_instance=root_page, synced=True)
-        job.files.update(file_uri="job_1_ts_1.po")
+        job.files.all().delete()
+
+        assert job.push_is_incomplete
+
+    def test_push_is_incomplete_reads_a_db_prefetch(self, root_page, django_assert_num_queries):
+        job = JobFactory(source_instance=root_page, synced=True, files__pushed=False)
+        prefetched = Job.objects.prefetch_related("files").get(pk=job.pk)
+
+        with django_assert_num_queries(0):
+            assert prefetched.push_is_incomplete
+
+    def test_a_job_with_every_file_uploaded_is_complete(self, root_page):
+        job = JobFactory(source_instance=root_page, synced=True, files__pushed=True)
 
         assert not job.push_is_incomplete
 
@@ -619,7 +636,7 @@ class TestInitialSyncIsResumable:
         self, root_page, smartling_create_batch_for_job, responses, settings
     ):
         """No create-job response is registered, so a resume that asked for a second job would find none."""
-        job = two_file_job(root_page, synced=True)
+        job = two_file_job(root_page, synced=True, files__pushed=False)
         landed, pending = job.files.all()
         landed.file_uri = f"job_{job.pk}_ts_{landed.translation_source_id}.po"
         landed.save(update_fields=["file_uri"])
@@ -657,7 +674,7 @@ class TestInitialSyncIsResumable:
     def test_a_resumed_push_does_not_announce_the_job_again(
         self, root_page, smartling_create_batch_for_job, responses, settings
     ):
-        job = two_file_job(root_page, synced=True)
+        job = two_file_job(root_page, synced=True, files__pushed=False)
         landed = job.files.first()
         landed.file_uri = f"job_{job.pk}_ts_{landed.translation_source_id}.po"
         landed.save(update_fields=["file_uri"])
@@ -1271,6 +1288,8 @@ class TestDownloadIsPerFile:
 
         assert get_string_translations_for_page(first_file.translation_source, "fr") == {"Première page"}
         assert get_string_translations_for_page(second_file.translation_source, "fr") == {"Deuxième page"}
+        tool_names = StringTranslation.objects.filter(locale__language_code="fr").values_list("tool_name", flat=True)
+        assert set(tool_names) == {"Smartling"}
 
     def test_each_file_is_downloaded_under_its_own_uri(
         self, root_page, smartling_translations_zip, responses, disable_signals
@@ -1440,6 +1459,27 @@ class TestSyncFailureRecording:
         assert job.sync_blocked is True
         assert "duplicate" in job.last_sync_error
 
+    def test_a_rejected_file_upload_is_recorded_and_blocked(
+        self,
+        root_page,
+        smartling_project,
+        smartling_create_job,
+        smartling_create_batch_for_job,
+        responses,
+        settings,
+    ):
+        """Smartling rejects a PO the same way it rejects a job, and both end the retries."""
+        register_file_upload_to_batch(responses, settings, succeeds=False)
+        job = JobFactory(source_instance=root_page, unsynced=True)
+
+        with pytest.raises(SyncJobException):
+            sync_job(job.pk)
+
+        job.refresh_from_db()
+        assert job.sync_blocked is True
+        assert job.consecutive_sync_failures == 1
+        assert "no strings to translate" in job.last_sync_error
+
     def test_a_timeout_is_recorded_without_blocking(self, root_page, smartling_project):
         job = JobFactory(source_instance=root_page, unsynced=True)
 
@@ -1546,7 +1586,7 @@ class TestSyncFailureRecording:
         assert job.sync_blocked is False
 
     def test_a_clean_poll_does_not_unblock_a_job_whose_push_never_finished(self, root_page, smartling_project):
-        job = JobFactory(source_instance=root_page, synced=True)
+        job = JobFactory(source_instance=root_page, synced=True, files__pushed=False)
         job.record_sync_failure(
             FailedResponse(code="VALIDATION_ERROR", errors=[], status_code=400), permanent=True, pushing=True
         )

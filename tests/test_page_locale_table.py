@@ -36,13 +36,20 @@ def _draft_order_with_one_page(page, user) -> wls_models.Order:
 
 
 def _set_job_state(job, *, status, blocked=False):
-    """Put a job in the state, sync dates included."""
+    """Put a job in the state, sync dates and file URIs included."""
     synced = status != JobStatus.UNSYNCED
     job.status = status
     job.sync_blocked = blocked
     job.translation_job_uid = f"smartling-job-{job.pk}" if synced else ""
     job.first_synced_at = job.last_synced_at = timezone.now() if synced else None
     job.save(update_fields=["status", "sync_blocked", "translation_job_uid", "first_synced_at", "last_synced_at"])
+    # A file carries a URI from the moment Smartling accepts it, so a job that
+    # reached Smartling has sent its pages and one that did not has sent none.
+    # A job holding a uid and no URIs is one whose push stopped part-way, which
+    # is a third state no caller here is asking for.
+    for job_file in job.files.all():
+        job_file.file_uri = f"job_{job.pk}_ts_{job_file.translation_source_id}.po" if synced else ""
+        job_file.save(update_fields=["file_uri"])
     return job
 
 
@@ -159,6 +166,27 @@ def test_a_landed_locale_and_a_pending_one(smartling_project, root_page, superus
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("status", [JobStatus.COMPLETED, JobStatus.CLOSED])
+def test_a_locale_a_finished_job_never_delivered_stops_waiting(smartling_project, root_page, superuser, status):
+    """
+    Translations are imported as a job's status leaves the pending ones, and a
+    later sweep of the same job finds no change to act on. A locale missing
+    from that one import is missing for good, however healthy the job looks.
+    """
+    order, job, source = _submitted_order_with_one_page(root_page, superuser)
+    french, german = target_locales()[:2]
+    landed = job.job_translations.get(translation__target_locale=french)
+    landed.imported_at = timezone.now()
+    landed.save(update_fields=["imported_at"])
+    _set_job_state(job, status=status)
+
+    table = build_coverage_table(order)
+
+    assert table.rows[0].cells[french.pk] == CellState.LANDED
+    assert table.rows[0].cells[german.pk] == CellState.NOT_TRANSLATED
+
+
+@pytest.mark.django_db
 @pytest.mark.parametrize("status,blocked", [(JobStatus.CANCELLED, False), (JobStatus.UNSYNCED, True)])
 def test_a_blocked_job_turns_pending_cells_into_alerts(smartling_project, root_page, superuser, status, blocked):
     order, job, source = _submitted_order_with_one_page(root_page, superuser)
@@ -167,6 +195,51 @@ def test_a_blocked_job_turns_pending_cells_into_alerts(smartling_project, root_p
     table = build_coverage_table(order)
 
     assert set(table.rows[0].cells.values()) == {CellState.NOT_TRANSLATED}
+
+
+@pytest.mark.django_db
+def test_a_blocked_job_keeps_the_pages_it_did_send_with_smartling(smartling_project, root_page, superuser):
+    """
+    A push that stopped part-way leaves pages on both sides of the line: the
+    ones already uploaded are with translators and will come back, and only
+    the rest are waiting on a send that will never happen.
+    """
+    order = _submitted_order_with_pages(root_page, superuser, page_count=2)
+    job = _set_job_state(order.get_latest_job(), status=JobStatus.AWAITING_AUTHORIZATION, blocked=True)
+    uploaded_file, stranded_file = job.files.order_by("pk")
+    stranded_file.file_uri = ""
+    stranded_file.save(update_fields=["file_uri"])
+
+    table = build_coverage_table(order)
+
+    rows = {row.order_item.translation_source_id: row for row in table.rows}
+    assert set(rows[uploaded_file.translation_source_id].cells.values()) == {CellState.WITH_SMARTLING}
+    assert set(rows[stranded_file.translation_source_id].cells.values()) == {CellState.NOT_TRANSLATED}
+
+
+@pytest.mark.django_db
+def test_a_page_the_cancelled_send_uploaded_is_not_in_flight_because_of_it(smartling_project, root_page, superuser):
+    """
+    Only the send a page is on now decides what its cell says. An earlier send
+    that uploaded the page and was then cancelled left nothing with a
+    translator, so it cannot keep the cell waiting.
+    """
+    order = _submitted_order_with_pages(root_page, superuser, page_count=2)
+    _set_job_state(order.get_latest_job(), status=JobStatus.CANCELLED)
+    resend = _set_job_state(
+        order.submit(user=superuser, job_name="Resend"),
+        status=JobStatus.AWAITING_AUTHORIZATION,
+        blocked=True,
+    )
+    uploaded_file, stranded_file = resend.files.order_by("pk")
+    stranded_file.file_uri = ""
+    stranded_file.save(update_fields=["file_uri"])
+
+    table = build_coverage_table(order)
+
+    rows = {row.order_item.translation_source_id: row for row in table.rows}
+    assert set(rows[uploaded_file.translation_source_id].cells.values()) == {CellState.WITH_SMARTLING}
+    assert set(rows[stranded_file.translation_source_id].cells.values()) == {CellState.NOT_TRANSLATED}
 
 
 @pytest.mark.django_db
@@ -201,6 +274,94 @@ def test_a_job_blocked_after_reaching_smartling_is_still_waiting(smartling_proje
     assert set(table.rows[0].cells.values()) == {CellState.WITH_SMARTLING}
     assert order.state == OrderState.AWAITING_AUTHORIZATION
     assert _get_annotated_state(order) == OrderState.AWAITING_AUTHORIZATION.value
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("keep_the_files", [True, False], ids=["file never uploaded", "no file at all"])
+def test_an_order_blocked_with_nothing_sent_has_failed(smartling_project, root_page, superuser, keep_the_files):
+    """
+    A job is given its Smartling uid before any file goes up, so a push that
+    stops in between leaves a job that holds a uid and has sent nothing.
+    """
+    order, job, source = _submitted_order_with_one_page(root_page, superuser)
+    job.sync_blocked = True
+    job.save(update_fields=["sync_blocked"])
+    if keep_the_files:
+        job.files.update(file_uri="")
+    else:
+        job.files.all().delete()
+
+    assert order.state == OrderState.FAILED
+    assert _get_annotated_state(order) == OrderState.FAILED.value
+
+
+@pytest.mark.django_db
+def test_an_unfinished_push_reads_the_same_in_python_and_in_db(smartling_project, root_page, superuser):
+    never_reached_smartling = _submitted_order_with_one_page(root_page, superuser)[1]
+    _set_job_state(never_reached_smartling, status=JobStatus.UNSYNCED)
+    # A job is given its uid before any file goes up, so one without a uid has
+    # really uploaded nothing. The files carry URIs here so that the missing
+    # uid is the only thing left for either reading to answer.
+    never_reached_smartling.files.update(file_uri="uploaded.po")
+
+    holds_no_files = _submitted_order_with_one_page(root_page, superuser)[1]
+    holds_no_files.files.all().delete()
+
+    nothing_uploaded = _submitted_order_with_one_page(root_page, superuser)[1]
+    nothing_uploaded.files.update(file_uri="")
+
+    part_uploaded = _submitted_order_with_pages(root_page, superuser, page_count=2).get_latest_job()
+    _set_job_state(part_uploaded, status=JobStatus.AWAITING_AUTHORIZATION)
+    part_uploaded.files.filter(pk=part_uploaded.files.first().pk).update(file_uri="")
+
+    everything_uploaded = _submitted_order_with_one_page(root_page, superuser)[1]
+
+    expected_to_be_incomplete = {
+        never_reached_smartling: True,
+        holds_no_files: True,
+        nothing_uploaded: True,
+        part_uploaded: True,
+        everything_uploaded: False,
+    }
+    incomplete_in_db = set(
+        wls_models.Job.objects.filter(wls_models.Job.push_is_incomplete_condition()).values_list("pk", flat=True)
+    )
+
+    for job, is_incomplete in expected_to_be_incomplete.items():
+        job.refresh_from_db()
+        assert job.push_is_incomplete is is_incomplete
+        assert (job.pk in incomplete_in_db) is is_incomplete
+
+
+@pytest.mark.django_db
+def test_an_order_cancelled_in_smartling_says_so_even_though_its_push_stopped(smartling_project, root_page, superuser):
+    """
+    A blocked job holding a uid keeps being polled, so Smartling can report it
+    cancelled long after the push stopped — and that is the later answer to
+    what became of the order.
+    """
+    order, job, source = _submitted_order_with_one_page(root_page, superuser)
+    job.sync_blocked = True
+    job.status = JobStatus.CANCELLED
+    job.save(update_fields=["sync_blocked", "status"])
+    job.files.update(file_uri="")
+
+    assert order.state == OrderState.CANCELLED
+    assert _get_annotated_state(order) == OrderState.CANCELLED.value
+
+
+@pytest.mark.django_db
+def test_an_order_cancelled_part_way_through_delivery_reads_cancelled(smartling_project, root_page, superuser):
+    """Some of the files were delivered, but we show CANCELLED state, so no one waits for it."""
+    order, job, source = _submitted_order_with_one_page(root_page, superuser)
+    landed = job.job_translations.first()
+    job.job_translations.filter(pk=landed.pk).update(imported_at=timezone.now())
+    _set_job_state(job, status=JobStatus.CANCELLED)
+
+    assert job.job_translations.filter(imported_at__isnull=False).count() == 1
+    assert job.job_translations.filter(imported_at__isnull=True).count() == 1
+    assert order.state == OrderState.CANCELLED
+    assert _get_annotated_state(order) == OrderState.CANCELLED.value
 
 
 @pytest.mark.django_db
