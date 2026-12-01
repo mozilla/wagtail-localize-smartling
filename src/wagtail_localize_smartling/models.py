@@ -502,15 +502,17 @@ class Order(models.Model):
 
         raise ValueError(f"Order {self.pk} has been sent under every name there is room for")
 
-    def submit(
+    def get_order_items_to_send(
         self,
         *,
-        user: AbstractBaseUser,
-        job_name: str | None = None,
         items: "Iterable[OrderItem] | None" = None,
         translations: Iterable[Translation] | None = None,
-    ) -> "Job":
-        """Create the one Smartling job that carries every page of this order."""
+    ) -> "tuple[list[tuple[OrderItem, list[Translation]]], list[OrderItem]]":
+        """
+        Split the order's items into:
+         - sent to Smartling, each with the corresponding translations
+         - left out, since no translation is available for them
+        """
         order_items = list(items if items is not None else self.order_items.select_related("translation_source"))
         wanted_translations = set(
             translations
@@ -518,13 +520,8 @@ class Order(models.Model):
             else Translation.objects.filter(smartling_order_items__order=self, enabled=True)
         )
 
-        # A due date that has already passed reaches translators as overdue on
-        # arrival, which is worse than none.
-        due_date = self.due_date if self.due_date and self.due_date >= timezone.now() else None
-        self.dropped_due_date = self.due_date if due_date is None else None
-
         order_items_to_send = []
-        self.dropped_order_items = []
+        left_out_order_items = []
         for order_item in order_items:
             wanted_for_order_item = [
                 translation
@@ -536,7 +533,27 @@ class Order(models.Model):
             else:
                 # Smartling cannot authorize a file with no strings in it, and
                 # one such file leaves the whole job stuck.
-                self.dropped_order_items.append(order_item)
+                left_out_order_items.append(order_item)
+
+        return order_items_to_send, left_out_order_items
+
+    def submit(
+        self,
+        *,
+        user: AbstractBaseUser,
+        job_name: str | None = None,
+        items: "Iterable[OrderItem] | None" = None,
+        translations: Iterable[Translation] | None = None,
+    ) -> "Job":
+        """Create the one Smartling job that carries every page of this order."""
+        # A due date that has already passed reaches translators as overdue on
+        # arrival, which is worse than none.
+        due_date = self.due_date if self.due_date and self.due_date >= timezone.now() else None
+        self.dropped_due_date = self.due_date if due_date is None else None
+
+        order_items_to_send, self.dropped_order_items = self.get_order_items_to_send(
+            items=items, translations=translations
+        )
 
         if not order_items_to_send:
             raise NothingToTranslateError(f"Order {self.pk} has no pages to translate")

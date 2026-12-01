@@ -136,7 +136,10 @@ class OrderEditView(generic.EditView):
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        context["page_count"] = self.object.order_items.count()
+        order_items_to_send, left_out_order_items = self.object.get_order_items_to_send()
+        context["send_count"] = len(order_items_to_send)
+        context["left_out_count"] = len(left_out_order_items)
+        context["page_count"] = context["send_count"] + context["left_out_count"]
         return context
 
     def post(self, request, *args, **kwargs):

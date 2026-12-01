@@ -351,3 +351,29 @@ def test_a_job_name_problem_is_reported_as_a_failed_send(client, superuser, root
     assert reported_messages(response).strip() == (
         f"&#x27;{order.name}&#x27; could not be sent to Smartling. Your changes were saved; try again."
     )
+
+
+def test_the_draft_screen_warns_before_leaving_out_a_page_with_no_locale(client, superuser, root_page):
+    order = draft_order_with_one_page(InfoPageFactory(parent=root_page, title="Firefox release notes"), superuser)
+    page_with_no_locale = InfoPageFactory(parent=root_page, title="Nobody ticked a locale")
+    source, _ = TranslationSource.get_or_create_from_instance(page_with_no_locale)
+    wls_models.OrderItem.objects.create(order=order, translation_source=source, added_by=superuser)
+    client.force_login(superuser)
+
+    content = client.get(edit_url(order)).content.decode()
+
+    assert "Submitting creates one Smartling job containing that page." in content
+    assert "One page has no locale ticked and will be left out." in content
+
+
+def test_an_order_with_no_locale_ticked_offers_nothing_to_submit(client, superuser, root_page):
+    page = InfoPageFactory(parent=root_page, title="Firefox release notes")
+    source, _ = TranslationSource.get_or_create_from_instance(page)
+    order = OrderFactory(submitted_at=None, created_by=superuser)
+    wls_models.OrderItem.objects.create(order=order, translation_source=source, added_by=superuser)
+    client.force_login(superuser)
+
+    content = client.get(edit_url(order)).content.decode()
+
+    assert "Submit to Smartling" not in content
+    assert "No page in this order has a locale ticked" in content
