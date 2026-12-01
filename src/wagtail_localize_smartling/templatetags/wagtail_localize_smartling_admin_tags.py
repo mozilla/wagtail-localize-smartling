@@ -44,11 +44,11 @@ def smartling_edit_translation_message(context):
             # Blocked on its way out, so no status of Smartling's describes it.
             message = _("The latest Smartling job for this translation never reached Smartling.")
 
-        # The same gate the resubmit view applies: it resends the whole order,
-        # so a job the order has already replaced, or one whose locales have all
-        # arrived since, has nothing left to offer.
+        # The same gate the resubmit view applies: a send whose locales have
+        # all arrived, whose remaining pages are still with a translator, or
+        # whose work a later send took on, has nothing left to offer.
         order = latest_job.order
-        if order is not None and order.get_latest_job() == latest_job and latest_job.pending_translations().exists():
+        if order is not None and latest_job.translations_a_new_job_must_carry():
             resubmit_url = set_query_params(
                 reverse("wagtail_localize_smartling_retry_job", args=(latest_job.pk,)),
                 {"next": context["request"].path},

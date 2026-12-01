@@ -152,10 +152,11 @@ class NullDataResponseSerializer(ResponseSerializer):
         """
         Overrides the default behavior to allow `None` for the `data` field.
         """
-        if "response" in data and (
-            data["response"]["data"] is None
-            and hasattr(self, "_acceptable_codes_for_null_response")
-            and data["response"]["code"] in self._acceptable_codes_for_null_response
+        response = data.get("response") if isinstance(data, dict) else None
+        if (
+            isinstance(response, dict)
+            and response.get("data") is None
+            and response.get("code") in self._acceptable_codes_for_null_response
         ):
             # Consider this as valid for the serializer
             return True, data
