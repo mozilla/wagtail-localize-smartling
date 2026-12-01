@@ -351,6 +351,20 @@ def test_an_order_cancelled_in_smartling_says_so_even_though_its_push_stopped(sm
 
 
 @pytest.mark.django_db
+def test_an_order_cancelled_part_way_through_delivery_reads_cancelled(smartling_project, root_page, superuser):
+    """Some of the files were delivered, but we show CANCELLED state, so no one waits for it."""
+    order, job, source = _submitted_order_with_one_page(root_page, superuser)
+    landed = job.job_translations.first()
+    job.job_translations.filter(pk=landed.pk).update(imported_at=timezone.now())
+    _set_job_state(job, status=JobStatus.CANCELLED)
+
+    assert job.job_translations.filter(imported_at__isnull=False).count() == 1
+    assert job.job_translations.filter(imported_at__isnull=True).count() == 1
+    assert order.state == OrderState.CANCELLED
+    assert _get_annotated_state(order) == OrderState.CANCELLED.value
+
+
+@pytest.mark.django_db
 def test_an_order_that_landed_everywhere_is_complete_whatever_became_of_its_job(
     smartling_project, root_page, superuser
 ):

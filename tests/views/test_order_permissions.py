@@ -25,7 +25,7 @@ def order_viewer():
 
 
 def test_a_sent_order_cannot_be_deleted(client, superuser, root_page):
-    """A sent order is the record of what went to Smartling, so it is not editable."""
+    """A sent order is the record of what went to Smartling, so it can not be deleted."""
     sent = OrderFactory(created_by=superuser)
     JobFactory(source_instance=root_page, order=sent, synced=True, status=JobStatus.IN_PROGRESS)
     client.force_login(superuser)
