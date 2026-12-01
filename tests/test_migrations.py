@@ -268,7 +268,7 @@ def test_groups_that_could_read_the_jobs_can_read_the_orders(migrator, django_db
     Users who had "view_job" permission now have "view_order" permission.
 
     The report at /smartling-jobs/ used to list jobs (and needed the "view_job"
-    permisison), but now lists orders (and now needs to "view_order" permisison).
+    permission), but now lists orders (and now needs to "view_order" permission).
     """
     old_state = migrator.apply_initial_migration(PRE_ORDER_MODELS_MIGRATION)
     ContentType = old_state.apps.get_model("contenttypes", "ContentType")
