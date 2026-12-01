@@ -2,13 +2,13 @@ from copy import copy
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q
 from django.utils.html import format_html
 from django.utils.translation import gettext as _
 from wagtail.locks import BaseLock
 
 from .constants import UNSYNCED_OR_PENDING_STATUSES
-from .models import JobTranslation
+from .models import JobFile, JobTranslation
 
 
 if TYPE_CHECKING:
@@ -34,6 +34,11 @@ class PendingTranslationState:
 
 def get_pending_translation_state(instance):
     """Return the current state of an instance."""
+    own_file_was_never_sent = JobFile.objects.filter(
+        job=OuterRef("job"),
+        translation_source=OuterRef("translation__source"),
+        file_uri="",
+    )
     rows = (
         JobTranslation.objects.filter(
             Q(translation__source__locale_id=instance.locale_id) | Q(translation__target_locale_id=instance.locale_id),
@@ -42,6 +47,7 @@ def get_pending_translation_state(instance):
             translation__enabled=True,
             translation__source__object_id=instance.translation_key,
         )
+        .exclude(Q(job__sync_blocked=True) & (Q(job__translation_job_uid="") | Q(Exists(own_file_was_never_sent))))
         .select_related("translation__source", "translation__target_locale")
         .order_by("translation__target_locale__language_code")
     )

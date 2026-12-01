@@ -8,8 +8,8 @@ from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 from wagtail.locks import BasicLock, ScheduledForPublishLock
-from wagtail.models import GroupApprovalTask, GroupPagePermission, Workflow, WorkflowTask
-from wagtail_localize.models import Translation
+from wagtail.models import GroupApprovalTask, GroupPagePermission, Locale, Workflow, WorkflowTask
+from wagtail_localize.models import Translation, TranslationSource
 
 from wagtail_localize_smartling.api.types import JobStatus
 from wagtail_localize_smartling.locks import (
@@ -71,6 +71,9 @@ def set_status(job, status):
         last_synced_at=None if unsynced else (job.last_synced_at or now),
         translation_job_uid=("" if unsynced else (job.translation_job_uid or f"test-uid-{job.pk}")),
     )
+    if unsynced:
+        # A file cannot be sitting in a job that Smartling does not have.
+        job.files.update(file_uri="")
 
 
 def test_page_with_no_jobs_is_not_in_flight(root_page, locales):
@@ -121,6 +124,71 @@ def test_imported_locale_is_no_longer_in_flight(smartling_job, source_page_of_sm
 def test_disabled_translation_is_not_in_flight(smartling_job, source_page_of_smartling_job):
     Translation.objects.filter(smartling_jobs=smartling_job).update(enabled=False)
     assert get_in_flight_locales_for_instance(source_page_of_smartling_job) == []
+
+
+def test_a_blocked_job_does_not_lock_its_pages(smartling_job):
+    """
+    A job that never reached Smartling and can not be pushed is not locked.
+
+    The job is not considered locked, since nobody (in Smartling) is translating its page(s).
+    """
+    set_status(smartling_job, JobStatus.UNSYNCED)
+    Job.objects.filter(pk=smartling_job.pk).update(sync_blocked=True)
+    fr_page = target_page_of(smartling_job.translations.get())
+
+    assert get_in_flight_locales_for_instance(source_page_of(smartling_job)) == []
+    assert is_in_flight_target(fr_page) is False
+
+
+def test_a_blocked_job_that_reached_smartling_still_locks(smartling_job):
+    """
+    A job that reached Smartling but is blocked is considered locked.
+
+    The job is considered locked, since a translator (in Smartling) is translating the page(s).
+    """
+    set_status(smartling_job, JobStatus.IN_PROGRESS)
+    Job.objects.filter(pk=smartling_job.pk).update(sync_blocked=True)
+    fr_page = target_page_of(smartling_job.translations.get())
+
+    assert language_codes(get_in_flight_locales_for_instance(source_page_of(smartling_job))) == ["fr"]
+    assert is_in_flight_target(fr_page) is True
+
+
+def test_a_blocked_job_whose_file_never_landed_does_not_lock_its_page(smartling_job):
+    set_status(smartling_job, JobStatus.AWAITING_AUTHORIZATION)
+    Job.objects.filter(pk=smartling_job.pk).update(sync_blocked=True)
+    smartling_job.files.update(file_uri="")
+    fr_page = target_page_of(smartling_job.translations.get())
+
+    assert get_in_flight_locales_for_instance(source_page_of(smartling_job)) == []
+    assert is_in_flight_target(fr_page) is False
+
+
+def test_a_blocked_job_with_no_file_rows_does_not_lock_its_page(smartling_job):
+    set_status(smartling_job, JobStatus.UNSYNCED)
+    Job.objects.filter(pk=smartling_job.pk).update(sync_blocked=True)
+    smartling_job.files.all().delete()
+    fr_page = target_page_of(smartling_job.translations.get())
+
+    assert get_in_flight_locales_for_instance(source_page_of(smartling_job)) == []
+    assert is_in_flight_target(fr_page) is False
+
+
+def test_a_blocked_job_keeps_locking_the_page_whose_own_file_landed(smartling_job):
+    set_status(smartling_job, JobStatus.IN_PROGRESS)
+    Job.objects.filter(pk=smartling_job.pk).update(sync_blocked=True)
+    unsent_page = InfoPageFactory(title="Never uploaded")
+    unsent_source, _ = TranslationSource.get_or_create_from_instance(unsent_page)
+    JobFile.objects.create(job=smartling_job, translation_source=unsent_source, file_uri="")
+    smartling_job.translations.add(
+        Translation.objects.create(
+            source=unsent_source,
+            target_locale=Locale.objects.get(language_code="fr"),
+        )
+    )
+
+    assert language_codes(get_in_flight_locales_for_instance(source_page_of(smartling_job))) == ["fr"]
+    assert get_in_flight_locales_for_instance(unsent_page) == []
 
 
 def test_german_unlocks_while_french_is_still_pending(smartling_job_multi_locale):
