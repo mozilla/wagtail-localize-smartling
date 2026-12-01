@@ -124,6 +124,15 @@ class OrderIndexView(generic.IndexView):
 class OrderEditView(generic.EditView):
     """The draft screen: an order that is still being assembled."""
 
+    def get_object(self, queryset=None):
+        order = super().get_object(queryset)
+        # EditView checks the model-level permission only, and a sent order
+        # must not be edited, have pages removed, or be sent again from here.
+        if not self.user_has_permission_for_instance("change", order):
+            raise PermissionDenied
+
+        return order
+
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context["page_count"] = self.object.order_items.count()

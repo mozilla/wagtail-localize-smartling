@@ -4,6 +4,7 @@ from bs4 import BeautifulSoup
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
+from django.utils import timezone
 from wagtail.models import Locale
 from wagtail_localize.models import Translation, TranslationSource
 
@@ -290,3 +291,40 @@ def test_removing_a_page_keeps_the_translation_it_already_created(client, superu
 
     assert order.order_items.count() == 0
     assert Translation.objects.filter(source=item.translation_source).count() == translation_count
+
+
+def create_sent_order_with_one_page(page, user) -> wls_models.Order:
+    order = draft_order_with_one_page(page, user)
+    order.submitted_at = timezone.now()
+    order.save(update_fields=["submitted_at"])
+    return order
+
+
+def test_opening_a_sent_order_s_draft_screen_sends_the_user_to_the_dashboard(client, superuser, root_page):
+    order = create_sent_order_with_one_page(InfoPageFactory(parent=root_page), superuser)
+    client.force_login(superuser)
+
+    response = client.get(edit_url(order))
+
+    assert response.url == reverse("wagtailadmin_home")
+
+
+def test_a_sent_order_keeps_its_pages_when_a_removal_is_posted(client, superuser, root_page):
+    order = create_sent_order_with_one_page(InfoPageFactory(parent=root_page), superuser)
+    item = order.order_items.get()
+    client.force_login(superuser)
+
+    client.post(edit_url(order), {"action-remove-item": str(item.pk)})
+
+    assert order.order_items.count() == 1
+
+
+def test_submitting_a_sent_order_again_keeps_its_one_job(client, superuser, root_page, smartling_project):
+    order = draft_order_with_one_page(InfoPageFactory(parent=root_page), superuser)
+    submission = {"name": order.name, "notes": "", "due_date": "", "action-submit-order": "1"}
+    client.force_login(superuser)
+
+    client.post(edit_url(order), submission)
+    client.post(edit_url(order), submission)
+
+    assert order.jobs.count() == 1
