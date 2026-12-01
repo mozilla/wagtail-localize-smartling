@@ -4,6 +4,7 @@ from bs4 import BeautifulSoup
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
+from django.utils import timezone
 from wagtail_localize.models import TranslationSource
 
 from wagtail_localize_smartling import models as wls_models
@@ -45,11 +46,27 @@ def listing_row_for(content: str, order_name: str) -> dict[str, str]:
     raise AssertionError(f"No row for {order_name!r} in the listing")
 
 
-def add_pages_to(order, parent_page, user, *, page_count: int) -> None:
+def add_pages_to(order, parent_page, user, *, page_count: int) -> list:
+    """The pages added, so that a caller can send the same ones to Smartling."""
+    pages = []
     for index in range(page_count):
         child = InfoPageFactory(parent=parent_page, title=f"{order.name} page {index}")
         source, _ = TranslationSource.get_or_create_from_instance(child)
         wls_models.OrderItem.objects.create(order=order, translation_source=source, added_by=user)
+        pages.append(child)
+    return pages
+
+
+def sent_order(name, parent_page, user, *, status, landed_pairs: int):
+    order = OrderFactory(name=name, created_by=user)
+    page = add_pages_to(order, parent_page, user, page_count=1)[0]
+    job = JobFactory(source_instance=page, order=order, synced=True, status=status)
+    # Ordered so that which locale lands is the test's choice, not the database's.
+    landing = job.job_translations.order_by("pk")[:landed_pairs]
+    job.job_translations.filter(pk__in=[job_translation.pk for job_translation in landing]).update(
+        imported_at=timezone.now()
+    )
+    return order
 
 
 def test_the_listing_shows_a_draft_a_sent_and_a_resent_order(client, superuser, root_page):
@@ -93,14 +110,54 @@ def test_the_listing_counts_the_pages_in_each_order(client, superuser, root_page
         "Order": "One page",
         "Pages": "1",
         "Status": "Not sent to Smartling",
+        "Translations landed": "",
         "Opened by": superuser.get_username(),
     }
     assert listing_row_for(content, "Three pages") == {
         "Order": "Three pages",
         "Pages": "3",
         "Status": "Not sent to Smartling",
+        "Translations landed": "",
         "Opened by": superuser.get_username(),
     }
+
+
+def test_the_listing_shows_how_much_of_each_order_has_landed(client, superuser, root_page):
+    sent_order("Cancelled order", root_page, superuser, status=JobStatus.CANCELLED, landed_pairs=1)
+    sent_order("In-flight order", root_page, superuser, status=JobStatus.IN_PROGRESS, landed_pairs=0)
+    sent_order("Finished order", root_page, superuser, status=JobStatus.COMPLETED, landed_pairs=2)
+
+    content = get_listing(client, superuser)
+
+    assert listing_row_for(content, "Cancelled order") == {
+        "Order": "Cancelled order",
+        "Pages": "1",
+        "Status": "Cancelled",
+        "Translations landed": "1 of 2",
+        "Opened by": superuser.get_username(),
+    }
+    assert listing_row_for(content, "In-flight order") == {
+        "Order": "In-flight order",
+        "Pages": "1",
+        "Status": "In translation",
+        "Translations landed": "0 of 2",
+        "Opened by": superuser.get_username(),
+    }
+    assert listing_row_for(content, "Finished order") == {
+        "Order": "Finished order",
+        "Pages": "1",
+        "Status": "Complete",
+        "Translations landed": "2 of 2",
+        "Opened by": superuser.get_username(),
+    }
+
+
+def test_the_landed_count_for_saved_and_unsaved_orders(superuser, root_page):
+    saved_order = sent_order("Read on its own", root_page, superuser, status=JobStatus.CANCELLED, landed_pairs=1)
+    unsaved_order = wls_models.Order(name="Never saved", created_by=superuser)
+
+    assert wls_models.Order.objects.get(pk=saved_order.pk).landed_label == "1 of 2"
+    assert unsaved_order.landed_label == ""
 
 
 def test_the_listing_same_db_query_count_whatever_its_length(client, superuser, root_page):
@@ -110,6 +167,7 @@ def test_the_listing_same_db_query_count_whatever_its_length(client, superuser, 
         for _ in range(count):
             order = OrderFactory(created_by=superuser)
             JobFactory(source_instance=root_page, order=order, synced=True, status=JobStatus.IN_PROGRESS)
+            OrderFactory(submitted_at=None, created_by=superuser)
 
     def count_queries_for_the_listing() -> int:
         client.force_login(superuser)
