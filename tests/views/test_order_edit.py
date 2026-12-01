@@ -328,3 +328,21 @@ def test_submitting_a_sent_order_again_keeps_its_one_job(client, superuser, root
     client.post(edit_url(order), submission)
 
     assert order.jobs.count() == 1
+
+
+def test_a_job_name_problem_is_reported_as_a_failed_send(client, superuser, root_page, mocker):
+    order = draft_order_with_one_page(InfoPageFactory(parent=root_page), superuser)
+    mocker.patch.object(wls_models.Order, "submit", side_effect=ValueError("A Smartling job is already called 'x'"))
+    client.force_login(superuser)
+
+    response = client.post(
+        edit_url(order),
+        {"name": order.name, "notes": "", "due_date": "", "action-submit-order": "1"},
+        follow=True,
+    )
+    order.refresh_from_db()
+
+    assert order.is_draft
+    assert reported_messages(response).strip() == (
+        f"&#x27;{order.name}&#x27; could not be sent to Smartling. Your changes were saved; try again."
+    )

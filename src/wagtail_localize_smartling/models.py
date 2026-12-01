@@ -242,6 +242,10 @@ def get_order_state_case() -> Case:
     )
 
 
+class NothingToTranslateError(ValueError):
+    """An order whose every page is left out of the send, so no job is made."""
+
+
 class Order(models.Model):
     """
     A batch of pages submitted to Smartling together, with the metadata that
@@ -535,7 +539,7 @@ class Order(models.Model):
                 self.dropped_order_items.append(order_item)
 
         if not order_items_to_send:
-            raise ValueError(f"Order {self.pk} has no pages to translate")
+            raise NothingToTranslateError(f"Order {self.pk} has no pages to translate")
 
         job_name = job_name or self.suggested_job_name()
         # Checked here as well as in clean(), because the prefix can grow

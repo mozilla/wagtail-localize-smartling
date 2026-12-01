@@ -20,7 +20,7 @@ from wagtail.admin.views import generic
 from wagtail.admin.viewsets.model import ModelViewSet
 from wagtail.permission_policies import ModelPermissionPolicy
 
-from .models import Order, OrderItem
+from .models import NothingToTranslateError, Order, OrderItem
 from .panels import OrderPagesPanel
 
 
@@ -156,23 +156,23 @@ class OrderEditView(generic.EditView):
         self.object = form.save()
         try:
             self.object.submit(user=self.request.user)
-        except ValueError:
-            # Every page in the order is already translated into every locale it
-            # was ordered for. Smartling was never reached, so repeating the
-            # click cannot change the outcome.
+        except NothingToTranslateError:
+            # No page in the order has a locale left to send. Smartling was never
+            # reached, so repeating the click cannot change the outcome.
             logger.info("Order %s had nothing left to translate", self.object.pk)
             messages.error(
                 self.request,
                 _(
                     "'%(name)s' has nothing left to translate, so nothing was sent. Tick a locale "
-                    "on a page's own Translate form, or remove the pages that are already done."
+                    "on a page's Translate form, or remove the pages that are already done."
                 )
                 % {"name": self.object.name},
             )
             return redirect(self.get_edit_url())
         except Exception:
             # Project.get_current() reaches Smartling on a cold cache, so an
-            # outage lands here on an order that is saved but not sent.
+            # outage lands here on an order that is saved but not sent, as does
+            # a job name that grew too long or was taken since the order was named.
             logger.exception("Could not submit order %s", self.object.pk)
             messages.error(
                 self.request,
