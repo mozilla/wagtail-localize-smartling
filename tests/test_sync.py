@@ -777,7 +777,7 @@ class TestAPushResumesTheBatchItOpened:
     def test_a_push_that_resumes_uploads_into_the_batch_it_already_opened(
         self, root_page, smartling_get_batch_status, responses, settings
     ):
-        job = two_file_job(root_page, synced=True, batch_uid=EARLIER_BATCH_UID)
+        job = two_file_job(root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
         landed, pending = job.files.all()
         landed.file_uri = client.get_file_uri_for_job_file(job_file=landed)
         landed.save(update_fields=["file_uri"])
@@ -797,7 +797,7 @@ class TestAPushResumesTheBatchItOpened:
     def test_a_file_smartling_already_has_is_recorded_rather_than_uploaded_again(
         self, root_page, smartling_get_batch_status, responses
     ):
-        job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID)
+        job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
         pending = job.files.get()
         file_uri = client.get_file_uri_for_job_file(job_file=pending)
         smartling_get_batch_status(
@@ -817,7 +817,7 @@ class TestAPushResumesTheBatchItOpened:
     def test_a_file_the_batch_is_still_reading_is_left_for_the_next_sweep(
         self, root_page, smartling_get_batch_status, responses
     ):
-        job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID)
+        job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
         pending = job.files.get()
         smartling_get_batch_status(
             batch_uid=EARLIER_BATCH_UID,
@@ -840,7 +840,7 @@ class TestAPushResumesTheBatchItOpened:
     def test_a_file_in_a_state_we_do_not_recognise_is_left_for_the_next_sweep(
         self, root_page, smartling_get_batch_status, responses
     ):
-        job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID)
+        job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
         pending = job.files.get()
         smartling_get_batch_status(
             batch_uid=EARLIER_BATCH_UID,
@@ -863,7 +863,7 @@ class TestAPushResumesTheBatchItOpened:
     def test_a_file_a_completed_batch_never_received_goes_into_a_new_batch(
         self, root_page, smartling_get_batch_status, smartling_create_batch_for_job, responses, settings
     ):
-        job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID)
+        job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
         pending = job.files.get()
         smartling_get_batch_status(batch_uid=EARLIER_BATCH_UID, status="COMPLETED", files=[])
         register_file_upload_to_batch(responses, settings, succeeds=True)
@@ -880,7 +880,7 @@ class TestAPushResumesTheBatchItOpened:
     def test_a_file_a_completed_batch_did_receive_is_not_sent_a_second_time(
         self, root_page, smartling_get_batch_status, responses
     ):
-        job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID)
+        job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
         pending = job.files.get()
         file_uri = client.get_file_uri_for_job_file(job_file=pending)
         smartling_get_batch_status(
@@ -903,7 +903,7 @@ class TestAPushResumesTheBatchItOpened:
         responses,
         settings,
     ):
-        job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID)
+        job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
         pending = job.files.get()
         smartling_get_batch_status__not_found(batch_uid=EARLIER_BATCH_UID)
         register_file_upload_to_batch(responses, settings, succeeds=True)
@@ -916,7 +916,7 @@ class TestAPushResumesTheBatchItOpened:
         assert pending.file_uri == client.get_file_uri_for_job_file(job_file=pending)
 
     def test_an_executing_batch_is_left_alone_until_it_finishes(self, root_page, smartling_get_batch_status, responses):
-        job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID)
+        job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
         pending = job.files.get()
         smartling_get_batch_status(batch_uid=EARLIER_BATCH_UID, status="EXECUTING", files=[])
 
@@ -936,7 +936,7 @@ class TestAPushResumesTheBatchItOpened:
         Cancelling a file (in Smartling) is what lets a batch run without it, so
         the batch will finish and it can be re-sent.
         """
-        job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID)
+        job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
         pending = job.files.get()
         smartling_get_batch_status(
             batch_uid=EARLIER_BATCH_UID,
@@ -962,7 +962,7 @@ class TestAPushResumesTheBatchItOpened:
     def test_visual_context_waits_until_every_file_has_been_sent(
         self, root_page, smartling_get_batch_status, responses
     ):
-        job = two_file_job(root_page, synced=True, batch_uid=EARLIER_BATCH_UID)
+        job = two_file_job(root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
         landed, pending = job.files.all()
         landed.file_uri = client.get_file_uri_for_job_file(job_file=landed)
         landed.save(update_fields=["file_uri"])
@@ -980,7 +980,7 @@ class TestAPushResumesTheBatchItOpened:
     def test_a_file_an_executing_batch_already_has_is_recorded_while_it_runs(
         self, root_page, smartling_get_batch_status, responses
     ):
-        job = two_file_job(root_page, synced=True, batch_uid=EARLIER_BATCH_UID)
+        job = two_file_job(root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
         landed, still_coming = job.files.all()
         landed_uri = client.get_file_uri_for_job_file(job_file=landed)
         smartling_get_batch_status(
@@ -1007,7 +1007,7 @@ class TestAPushResumesTheBatchItOpened:
     def test_a_batch_that_is_still_changing_is_waited_for_rather_than_failed(
         self, root_page, smartling_get_batch_status, responses
     ):
-        job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID)
+        job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
         smartling_get_batch_status(
             batch_uid=EARLIER_BATCH_UID,
             status="EXECUTING",
@@ -1024,7 +1024,7 @@ class TestAPushResumesTheBatchItOpened:
     def test_a_batch_that_stops_changing_is_recorded_as_a_failed_sync(
         self, root_page, smartling_get_batch_status, responses
     ):
-        job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID)
+        job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
         smartling_get_batch_status(
             batch_uid=EARLIER_BATCH_UID,
             status="EXECUTING",
@@ -1044,7 +1044,7 @@ class TestAPushResumesTheBatchItOpened:
     def test_a_file_the_batch_never_finishes_reading_is_recorded_as_a_failed_sync(
         self, root_page, smartling_get_batch_status, responses
     ):
-        job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID)
+        job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
         pending = job.files.get()
         smartling_get_batch_status(
             batch_uid=EARLIER_BATCH_UID,
@@ -1069,7 +1069,7 @@ class TestAPushResumesTheBatchItOpened:
         self, root_page, smartling_get_batch_status, responses
     ):
         """A finished batch stops changing because it is done, not because it is stuck."""
-        job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID)
+        job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
         pending = job.files.get()
         file_uri = client.get_file_uri_for_job_file(job_file=pending)
         smartling_get_batch_status(
@@ -1091,7 +1091,7 @@ class TestAPushResumesTheBatchItOpened:
     ):
         """A blocked job is never pushed again, so it should not get blocked from a quiet batch."""
         smartling_settings.SYNC_FAILURE_LIMIT = 2
-        job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID)
+        job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
         stalled_at = timezone.now() - timedelta(seconds=BATCH_STALL_LIMIT_SECONDS + 1)
         for _ in range(3):
             smartling_get_batch_status(
@@ -1108,7 +1108,7 @@ class TestAPushResumesTheBatchItOpened:
         self, root_page, smartling_get_batch_status, smartling_settings, responses, settings
     ):
         smartling_settings.SYNC_FAILURE_LIMIT = 1
-        job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID)
+        job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
         pending = job.files.get()
         file_uri = client.get_file_uri_for_job_file(job_file=pending)
         smartling_get_batch_status(
@@ -1136,7 +1136,7 @@ class TestAPushResumesTheBatchItOpened:
     def test_a_file_that_failed_inside_a_live_batch_blocks_the_job(
         self, root_page, smartling_get_batch_status, responses
     ):
-        job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID)
+        job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
         pending = job.files.get()
         smartling_get_batch_status(
             batch_uid=EARLIER_BATCH_UID,
