@@ -72,6 +72,7 @@ class OrderIndexView(generic.IndexView):
             TitleColumn("name", label=_("Order"), get_url=self.get_row_url),
             Column("page_count", label=_("Pages")),
             Column("state", label=_("Status"), accessor="state_label"),
+            Column("landed", label=_("Translations landed"), accessor="landed_label"),
             UserColumn("created_by", label=_("Opened by")),
             DateColumn("created_at", label=_("Opened"), width="12%"),
             DateColumn("due_date", label=_("Due date"), width="12%"),
