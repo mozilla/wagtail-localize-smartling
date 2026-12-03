@@ -5,11 +5,11 @@ from typing import cast
 import django_filters
 
 from django.contrib.auth import get_user_model
-from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.exceptions import PermissionDenied
 from django.db.models import Count, OuterRef, Subquery
 from django.db.models.functions import Coalesce
 from django.http import Http404
-from django.shortcuts import get_object_or_404, redirect
+from django.shortcuts import redirect
 from django.utils.functional import cached_property
 from django.utils.translation import gettext_lazy as _
 from django.utils.translation import ngettext
@@ -210,20 +210,25 @@ class OrderEditView(generic.EditView):
         self.object = self.get_object()
 
         try:
-            order_item = get_object_or_404(self.object.order_items, pk=item_pk)
-        except (ValueError, ValidationError):
+            page_was_removed = self.object.order_items.filter(pk=item_pk).delete()[0] > 0
+        except ValueError:
             # A value the pk field cannot hold names no item on this order.
             raise Http404 from None
 
-        order_item.delete()
-        messages.info(
-            request,
-            _(
-                "Removing a page from this order does not delete the translation that was already "
-                "created for it in Wagtail. It only stops that page from being sent to Smartling "
-                "with this order."
-            ),
-        )
+        if page_was_removed:
+            messages.info(
+                request,
+                _(
+                    "Removing a page from this order does not delete the translation that was already "
+                    "created for it in Wagtail. It only stops that page from being sent to Smartling "
+                    "with this order."
+                ),
+            )
+        elif OrderItem.objects.filter(pk=item_pk).exists():
+            # The request was to delete an item that exists, but not on this
+            # Order, so we return a 404 response.
+            raise Http404
+
         return redirect(self.get_edit_url())
 
 

@@ -32,12 +32,6 @@ def text_of(content: str, selector: str) -> str:
     return " ".join(element.get_text().split())
 
 
-def post_expecting_not_found(client, *, url, data):
-    # The test app's LocaleMiddleware answers an unprefixed 404 by redirecting
-    # to the /en/ URL, which is a 404 of its own.
-    return client.post(url, data, follow=True)
-
-
 def reported_messages(response) -> str:
     return " ".join(str(message) for message in response.context["messages"])
 
@@ -202,19 +196,45 @@ def test_a_malformed_removal_is_not_found_rather_than_crashing(client, superuser
     order = draft_order_with_one_page(page, superuser)
     client.force_login(superuser)
 
-    response = post_expecting_not_found(client, url=edit_url(order), data={"action-remove-item": "not-a-pk"})
+    # Followed, because the test app's LocaleMiddleware answers an unprefixed
+    # 404 by redirecting to the /en/ URL, which is a 404 of its own.
+    response = client.post(edit_url(order), {"action-remove-item": "not-a-pk"}, follow=True)
 
     assert response.status_code == 404
     assert order.order_items.count() == 1
 
 
-def test_removing_a_page_that_is_not_on_this_order_is_not_found(client, superuser, root_page):
+def test_removing_a_page_twice_says_nothing_the_second_time(client, superuser, root_page):
+    """
+    Removing a page that is not on an order must not claim a removal, and should
+    not disrupt the user's workflow.
+
+    Scenarios that could trigger this behavior:
+      - a double click
+      - having two tabs of the same draft open, and removing the same page from
+        both tabs
+    """
+    order = draft_order_with_one_page(InfoPageFactory(parent=root_page, title="Firefox release notes"), superuser)
+    removal = {"action-remove-item": str(order.order_items.get().pk)}
+    client.force_login(superuser)
+
+    # Followed, so each response reads its own messages off the queue the way a
+    # browser does, and the first removal's cannot be read as the second's.
+    first = client.post(edit_url(order), removal, follow=True)
+    second = client.post(edit_url(order), removal, follow=True)
+
+    assert "does not delete the translation" in reported_messages(first)
+    assert second.status_code == 200
+    assert "does not delete the translation" not in reported_messages(second)
+
+
+def test_removing_a_page_that_is_on_another_order_is_not_found(client, superuser, root_page):
     order = draft_order_with_one_page(InfoPageFactory(parent=root_page, title="Firefox release notes"), superuser)
     other_order = draft_order_with_one_page(InfoPageFactory(parent=root_page, title="Another order"), superuser)
     other_item = other_order.order_items.get()
     client.force_login(superuser)
 
-    response = post_expecting_not_found(client, url=edit_url(order), data={"action-remove-item": str(other_item.pk)})
+    response = client.post(edit_url(order), {"action-remove-item": str(other_item.pk)}, follow=True)
 
     assert response.status_code == 404
     assert other_order.order_items.count() == 1
