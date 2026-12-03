@@ -10,6 +10,7 @@ from django.db.models import Count, OuterRef, Subquery
 from django.db.models.functions import Coalesce
 from django.http import Http404
 from django.shortcuts import redirect
+from django.urls import reverse
 from django.utils.functional import cached_property
 from django.utils.translation import gettext_lazy as _
 from django.utils.translation import ngettext
@@ -122,15 +123,31 @@ class OrderIndexView(generic.IndexView):
         )
 
 
+class OrderAlreadySubmitted(Exception):
+    """Raised when the edit screen is asked for an order that has been sent."""
+
+    def __init__(self, order: Order):
+        super().__init__(f"Order {order.pk} has been submitted")
+        self.order = order
+
+
 class OrderEditView(generic.EditView):
     """The draft screen: an order that is still being assembled."""
 
+    def dispatch(self, request, *args, **kwargs):
+        try:
+            return super().dispatch(request, *args, **kwargs)
+        except OrderAlreadySubmitted as exc:
+            messages.info(
+                request,
+                _("'%(name)s' was sent to Smartling and can no longer be edited.") % {"name": exc.order.name},
+            )
+            return redirect(reverse(self.inspect_url_name, args=(exc.order.pk,)))
+
     def get_object(self, queryset=None):
         order = super().get_object(queryset)
-        # EditView checks the model-level permission only, and a sent order
-        # must not be edited, have pages removed, or be sent again from here.
-        if not self.user_has_permission_for_instance("change", order):
-            raise PermissionDenied
+        if not order.is_draft:
+            raise OrderAlreadySubmitted(order)
 
         return order
 
