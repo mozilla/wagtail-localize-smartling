@@ -10,6 +10,7 @@ from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.db.models import Count, F, OuterRef, Subquery
 from django.db.models.functions import Coalesce
+from django.http import Http404
 from django.shortcuts import redirect
 from django.urls import reverse
 from django.utils.functional import cached_property
@@ -24,7 +25,7 @@ from wagtail.admin.viewsets.model import ModelViewSet
 from wagtail.admin.widgets import BooleanRadioSelect
 from wagtail.permission_policies import ModelPermissionPolicy
 
-from .models import ORDER_STATES_NEEDING_ATTENTION, Order, OrderItem, OrderState
+from .models import ORDER_STATES_NEEDING_ATTENTION, NothingToTranslateError, Order, OrderItem, OrderState
 from .page_locale_table import build_coverage_table
 from .panels import OrderPagesPanel
 from .send_history import build_send_history
@@ -181,7 +182,10 @@ class OrderEditView(generic.EditView):
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        context["page_count"] = self.object.order_items.count()
+        order_items_to_send, left_out_order_items = self.object.get_order_items_to_send()
+        context["send_count"] = len(order_items_to_send)
+        context["left_out_count"] = len(left_out_order_items)
+        context["page_count"] = context["send_count"] + context["left_out_count"]
         expected = self.object.page_count_when_complete
         # Decided here rather than in the template, where comparing against an
         # order that expects nothing raises and renders as though it were False.
@@ -189,9 +193,7 @@ class OrderEditView(generic.EditView):
         return context
 
     def post(self, request, *args, **kwargs):
-        # A value that is not a pk at all is a malformed request, not a removal,
-        # and the ordinary form handling answers it with the screen again.
-        if (item_pk := request.POST.get("action-remove-item", "")).isdigit():
+        if item_pk := request.POST.get("action-remove-item"):
             return self._remove_page(request, item_pk)
 
         return super().post(request, *args, **kwargs)
@@ -206,23 +208,23 @@ class OrderEditView(generic.EditView):
         self.object = form.save()
         try:
             self.object.submit(user=self.request.user)
-        except ValueError:
-            # Every page in the order is already translated into every locale it
-            # was ordered for. Smartling was never reached, so repeating the
-            # click cannot change the outcome.
+        except NothingToTranslateError:
+            # No page in the order has a locale left to send. Smartling was never
+            # reached, so repeating the click cannot change the outcome.
             logger.info("Order %s had nothing left to translate", self.object.pk)
             messages.error(
                 self.request,
                 _(
                     "'%(name)s' has nothing left to translate, so nothing was sent. Tick a locale "
-                    "on a page's own Translate form, or remove the pages that are already done."
+                    "on a page's Translate form, or remove the pages that are already done."
                 )
                 % {"name": self.object.name},
             )
             return redirect(self.get_edit_url())
         except Exception:
             # Project.get_current() reaches Smartling on a cold cache, so an
-            # outage lands here on an order that is saved but not sent.
+            # outage lands here on an order that is saved but not sent, as does
+            # a job name that grew too long or was taken since the order was named.
             logger.exception("Could not submit order %s", self.object.pk)
             messages.error(
                 self.request,
@@ -254,18 +256,19 @@ class OrderEditView(generic.EditView):
     def _remove_page(self, request, item_pk):
         self.object = self.get_object()
 
-        with transaction.atomic():
-            removed_count = OrderItem.objects.filter(order=self.object, pk=item_pk).delete()[0]
-            if removed_count:
-                # Since we have removed a page from the order, we lower the
-                # order's page_count_when_complete by 1.
-                Order.objects.filter(pk=self.object.pk, page_count_when_complete__gt=0).update(
-                    page_count_when_complete=F("page_count_when_complete") - 1
-                )
+        try:
+            with transaction.atomic():
+                page_was_removed = self.object.order_items.filter(pk=item_pk).delete()[0] > 0
+                if page_was_removed:
+                    # The order now needs one page fewer before it is complete.
+                    Order.objects.filter(pk=self.object.pk, page_count_when_complete__gt=0).update(
+                        page_count_when_complete=F("page_count_when_complete") - 1
+                    )
+        except ValueError:
+            # A value the pk field cannot hold names no item on this order.
+            raise Http404 from None
 
-        if removed_count:
-            # Only on a real removal: a second tab clicking the same row would
-            # otherwise be told about a page it did not remove.
+        if page_was_removed:
             messages.info(
                 request,
                 _(
@@ -274,6 +277,11 @@ class OrderEditView(generic.EditView):
                     "with this order."
                 ),
             )
+        elif OrderItem.objects.filter(pk=item_pk).exists():
+            # The request was to delete an item that exists, but not on this
+            # Order, so we return a 404 response.
+            raise Http404
+
         return redirect(self.get_edit_url())
 
 

@@ -216,19 +216,44 @@ def test_the_draft_screen_same_db_query_count_whatever_its_size(client, superuse
     assert count_queries_for(eight_pages) == count_queries_for(two_pages)
 
 
-def test_a_malformed_removal_is_refused_rather_than_crashing(client, superuser, root_page):
+def test_a_malformed_removal_is_not_found_rather_than_crashing(client, superuser, root_page):
     page = InfoPageFactory(parent=root_page, title="Firefox release notes")
     order = draft_order_with_one_page(page, superuser)
     client.force_login(superuser)
 
-    response = client.post(edit_url(order), {"action-remove-item": "not-a-pk"})
+    # Followed, because the test app's LocaleMiddleware answers an unprefixed
+    # 404 by redirecting to the /en/ URL, which is a 404 of its own.
+    response = client.post(edit_url(order), {"action-remove-item": "not-a-pk"}, follow=True)
 
-    assert response.status_code == 200
+    assert response.status_code == 404
     assert order.order_items.count() == 1
 
 
-def test_removing_a_page_that_is_not_on_this_order_removes_nothing_and_says_nothing(client, superuser, root_page):
-    """Two tabs on one draft: the second click must not claim a removal that never happened."""
+def test_removing_a_page_twice_says_nothing_the_second_time(client, superuser, root_page):
+    """
+    Removing a page that is not on an order must not claim a removal, and should
+    not disrupt the user's workflow.
+
+    Scenarios that could trigger this behavior:
+      - a double click
+      - having two tabs of the same draft open, and removing the same page from
+        both tabs
+    """
+    order = draft_order_with_one_page(InfoPageFactory(parent=root_page, title="Firefox release notes"), superuser)
+    removal = {"action-remove-item": str(order.order_items.get().pk)}
+    client.force_login(superuser)
+
+    # Followed, so each response reads its own messages off the queue the way a
+    # browser does, and the first removal's cannot be read as the second's.
+    first = client.post(edit_url(order), removal, follow=True)
+    second = client.post(edit_url(order), removal, follow=True)
+
+    assert "does not delete the translation" in reported_messages(first)
+    assert second.status_code == 200
+    assert "does not delete the translation" not in reported_messages(second)
+
+
+def test_removing_a_page_that_is_on_another_order_is_not_found(client, superuser, root_page):
     order = draft_order_with_one_page(InfoPageFactory(parent=root_page, title="Firefox release notes"), superuser)
     other_order = draft_order_with_one_page(InfoPageFactory(parent=root_page, title="Another order"), superuser)
     other_item = other_order.order_items.get()
@@ -236,8 +261,8 @@ def test_removing_a_page_that_is_not_on_this_order_removes_nothing_and_says_noth
 
     response = client.post(edit_url(order), {"action-remove-item": str(other_item.pk)}, follow=True)
 
+    assert response.status_code == 404
     assert other_order.order_items.count() == 1
-    assert "does not delete the translation" not in reported_messages(response)
 
 
 def test_a_page_left_out_of_the_send_is_not_called_already_translated(client, superuser, root_page, smartling_project):
@@ -406,6 +431,61 @@ def test_an_ordinary_editor_can_open_submit_and_read_an_order(client, editor_use
     assert order.notes == ""
     assert response.url == inspect_url(order)
     assert client.get(inspect_url(order)).status_code == 200
+
+
+def test_submitting_a_sent_order_again_keeps_its_one_job(client, superuser, root_page, smartling_project):
+    order = draft_order_with_one_page(InfoPageFactory(parent=root_page), superuser)
+    submission = {"name": order.name, "notes": "", "due_date": "", "action-submit-order": "1"}
+    client.force_login(superuser)
+
+    client.post(edit_url(order), submission)
+    client.post(edit_url(order), submission)
+
+    assert order.jobs.count() == 1
+
+
+def test_a_job_name_problem_is_reported_as_a_failed_send(client, superuser, root_page, mocker):
+    order = draft_order_with_one_page(InfoPageFactory(parent=root_page), superuser)
+    mocker.patch.object(wls_models.Order, "submit", side_effect=ValueError("A Smartling job is already called 'x'"))
+    client.force_login(superuser)
+
+    response = client.post(
+        edit_url(order),
+        {"name": order.name, "notes": "", "due_date": "", "action-submit-order": "1"},
+        follow=True,
+    )
+    order.refresh_from_db()
+
+    assert order.is_draft
+    assert reported_messages(response).strip() == (
+        f"'{order.name}' could not be sent to Smartling. Your changes were saved; try again."
+    )
+
+
+def test_the_draft_screen_warns_before_leaving_out_a_page_with_no_locale(client, superuser, root_page):
+    order = draft_order_with_one_page(InfoPageFactory(parent=root_page, title="Firefox release notes"), superuser)
+    page_with_no_locale = InfoPageFactory(parent=root_page, title="Nobody ticked a locale")
+    source, _ = TranslationSource.get_or_create_from_instance(page_with_no_locale)
+    wls_models.OrderItem.objects.create(order=order, translation_source=source, added_by=superuser)
+    client.force_login(superuser)
+
+    content = client.get(edit_url(order)).content.decode()
+
+    assert "Submitting creates one Smartling job containing that page." in content
+    assert "One page has no locale ticked and will be left out." in content
+
+
+def test_an_order_with_no_locale_ticked_offers_nothing_to_submit(client, superuser, root_page):
+    page = InfoPageFactory(parent=root_page, title="Firefox release notes")
+    source, _ = TranslationSource.get_or_create_from_instance(page)
+    order = OrderFactory(submitted_at=None, created_by=superuser)
+    wls_models.OrderItem.objects.create(order=order, translation_source=source, added_by=superuser)
+    client.force_login(superuser)
+
+    content = client.get(edit_url(order)).content.decode()
+
+    assert "Submit to Smartling" not in content
+    assert "No page in this order has a locale ticked" in content
 
 
 def test_the_draft_screen_says_how_many_pages_are_still_coming(client, superuser, root_page):
