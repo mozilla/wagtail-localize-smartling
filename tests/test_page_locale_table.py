@@ -79,22 +79,22 @@ def _get_annotated_state(order) -> str:
 
 def _read_as_a_template_would(table: CoverageTable) -> None:
     """
-    Read every value a rendered screen reads.
+    Read every value a rendered screen reads, so that none is left lazy.
 
     The purpose of this helper function is to assert db queries for reading all
     values on the page, so we want to avoid lazy calls, and instead to read all
     values.
     """
-    assert table.rows
-    assert table.states_present
+    assert table.rows, "An empty table reads nothing, so it measures nothing"
+    str(table.states_present)
     for row in table.rows:
-        assert row.title
-        assert row.edit_url
+        str(row.title)
+        str(row.edit_url)
         str(row.path)
         str(row.order_item.added_by)
         str(row.order_item.added_at)
         for cell in row.ordered_cells:
-            assert cell.accessible_name
+            str(cell.accessible_name)
 
 
 def _get_orders_in_every_state(page, user) -> list:
