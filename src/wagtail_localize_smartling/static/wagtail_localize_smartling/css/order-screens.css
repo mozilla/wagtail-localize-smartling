@@ -21,14 +21,18 @@
     margin-bottom: 1.5rem;
 }
 
+.order-screen__standfirst,
+.order-screen__consequence {
+    /* Both sit outside .w-form-width, so nothing else holds the line length. */
+    max-width: 50rem;
+}
+
 .order-screen__standfirst {
     margin-top: 0.5rem;
-    max-width: 50rem;
 }
 
 .order-screen__consequence {
     margin-bottom: 1rem;
-    max-width: 50rem;
 }
 
 body:not(.side-panel-open):not(.minimap-open) .w-form-width:has(> .order-coverage-panel) {
