@@ -59,6 +59,13 @@ def draft_order_with_one_page(page, user) -> wls_models.Order:
     return order
 
 
+def submitted_order_with_one_page(page, user) -> wls_models.Order:
+    order = draft_order_with_one_page(page, user)
+    order.submitted_at = timezone.now()
+    order.save(update_fields=["submitted_at"])
+    return order
+
+
 def test_the_draft_screen_shows_the_badge_the_fields_and_the_table(client, superuser, root_page):
     page = InfoPageFactory(parent=root_page, title="Firefox release notes")
     order = draft_order_with_one_page(page, superuser)
@@ -324,13 +331,6 @@ def test_removing_a_page_keeps_the_translation_it_already_created(client, superu
 
     assert order.order_items.count() == 0
     assert Translation.objects.filter(source=item.translation_source).count() == translation_count
-
-
-def submitted_order_with_one_page(page, user) -> wls_models.Order:
-    order = draft_order_with_one_page(page, user)
-    order.submitted_at = timezone.now()
-    order.save(update_fields=["submitted_at"])
-    return order
 
 
 def test_opening_a_sent_order_in_the_edit_view_redirects_to_inspect(client, superuser, root_page):
