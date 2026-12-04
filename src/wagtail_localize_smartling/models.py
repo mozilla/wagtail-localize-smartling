@@ -100,6 +100,8 @@ class JobTranslation(models.Model):
     imported_at = models.DateTimeField(null=True, editable=False)
     content_hash = models.CharField(max_length=64, blank=True, editable=False)
 
+    translation_id: int
+
     class Meta:
         unique_together = ["job", "translation"]
 
@@ -214,6 +216,11 @@ class OrderState(models.TextChoices):
     PARTIALLY_LANDED = "partially_landed", _("Partially landed")
     COMPLETE = "complete", _("Complete")
     CANCELLED = "cancelled", _("Cancelled")
+
+
+# The states that say an order's last send produced nothing: the
+# job was cancelled or deleted at Smartling, or gave up before it got there.
+ORDER_STATES_NEEDING_ATTENTION = (OrderState.FAILED, OrderState.CANCELLED)
 
 
 def get_order_state_case() -> Case:
@@ -401,6 +408,11 @@ class Order(models.Model):
     @property
     def is_draft(self) -> bool:
         return self.submitted_at is None
+
+    @property
+    def dropped_page_names(self) -> str:
+        """The pages the last submit() left out."""
+        return ", ".join(item.translation_source.object_repr for item in self.dropped_order_items)
 
     def get_latest_job(self) -> "Job | None":
         """Return the most recent Job created for this order."""
@@ -653,6 +665,8 @@ class Job(SyncedModel):
     Translation objects in Wagtail.
     """
 
+    RESUBMIT_SCOPE_PREFETCH = ("files", "job_translations__translation", "order__jobs__job_translations")
+
     # wagtail-localize fields
 
     user = models.ForeignKey(
@@ -729,6 +743,7 @@ class Job(SyncedModel):
 
     order_id: int | None
     files: "RelatedManager[JobFile]"
+    job_translations: "RelatedManager[JobTranslation]"
 
     base_form_class = JobForm
     panels = [FieldPanel("due_date")]
@@ -840,6 +855,70 @@ class Job(SyncedModel):
         """
         job_files = JobFile.objects.filter(job=OuterRef("pk"))
         return Q(translation_job_uid="") | ~Q(Exists(job_files)) | Q(Exists(job_files.filter(file_uri="")))
+
+    def pending_translations(self) -> "QuerySet[Translation]":
+        """The translations this job was given that are still wanted and still missing."""
+        return Translation.objects.filter(
+            pk__in=self.job_translations.filter(imported_at__isnull=True).values("translation"),
+            enabled=True,
+        )
+
+    def pages_still_with_translators(self) -> "QuerySet[TranslationSource]":
+        if self.status in UNTRANSLATED_STATUSES:
+            return TranslationSource.objects.none()
+        return TranslationSource.objects.filter(
+            pk__in=self.files.exclude(file_uri="").values("translation_source")
+        ).filter(pk__in=self.pending_translations().values("source"))
+
+    def translations_to_send_again(self) -> "QuerySet[Translation]":
+        return self.pending_translations().exclude(source__in=self.pages_still_with_translators())
+
+    def _jobs_after_this_one(self) -> "QuerySet[Job]":
+        """The sends of this Order that came after this one."""
+        if self.order_id is None:
+            return Job.objects.none()
+        return Job.objects.filter(order=self.order_id, pk__gt=self.pk)
+
+    def pages_a_later_send_carries(self) -> "QuerySet[TranslationSource]":
+        """The pages a later send of this Order has since taken on."""
+        return TranslationSource.objects.filter(
+            pk__in=JobTranslation.objects.filter(job__in=self._jobs_after_this_one()).values("translation__source")
+        )
+
+    def translations_a_new_job_must_carry(self) -> list[Translation]:
+        """
+        What is outstanding on this send and on no later one.
+
+        A Job that successfully submitted a page and failed to send another
+        page, that was later resumitted (as a new Job) can still hold a page,
+        because the resumission Job sends only the failed page.
+        """
+        later_sends = [job for job in self.order.jobs.all() if job.pk > self.pk] if self.order_id else []
+        carried_later = {
+            job_translation.translation_id for job in later_sends for job_translation in job.job_translations.all()
+        }
+        still_with_translators = (
+            set()
+            if self.status in UNTRANSLATED_STATUSES
+            else {job_file.translation_source_id for job_file in self.files.all() if job_file.file_uri}
+        )
+        # Walks rows rather than filtering in the database, to take advantage of
+        # prefetches.
+        return [
+            job_translation.translation
+            for job_translation in self.job_translations.all()
+            if job_translation.imported_at is None
+            and job_translation.translation.enabled
+            and job_translation.translation.source_id not in still_with_translators
+            and job_translation.translation_id not in carried_later
+        ]
+
+    def pages_a_later_send_took_over(self) -> list[TranslationSource]:
+        sources_to_send = {
+            translation.source_id  # pyright: ignore[reportAttributeAccessIssue]
+            for translation in self.translations_a_new_job_must_carry()
+        }
+        return [source for source in self.pages_a_later_send_carries() if source.pk not in sources_to_send]
 
     @property
     def needs_a_new_job(self) -> bool:
