@@ -12,7 +12,6 @@ from bs4 import BeautifulSoup
 from django.urls import reverse
 from django.utils import timezone
 from wagtail.models import Locale
-from wagtail_localize.views import submit_translations
 
 from wagtail_localize_smartling import models as wls_models
 
@@ -63,23 +62,6 @@ def add_children(page, count):
 
 def add_page_to_order(order, page, user):
     OrderItemFactory(order=order, translation_source=TranslationSourceFactory(source_instance=page), added_by=user)
-
-
-def hold_the_subtree_task(mocker):
-    """
-    Keep wagtail-localize's descendant task from running inline.
-
-    The default test backend runs it inside the same request, which leaves no
-    window for the order to change in between; a real worker runs it minutes
-    later, and that is the timing worth testing.
-    """
-    held = []
-    mocker.patch.object(
-        submit_translations.background,
-        "enqueue",
-        side_effect=lambda func, args, kwargs: held.append(lambda: func(*args, **kwargs)),
-    )
-    return held
 
 
 def submit_data(page, include_subtree=False, **component_fields):
@@ -405,12 +387,12 @@ def test_a_subtree_starting_a_new_order_creates_only_one_order(client, page, sup
     assert wls_models.Job.objects.count() == 0
 
 
-def test_a_subtree_whose_order_is_sent_midway_is_not_lost(client, page, superuser, smartling_project, mocker):
+def test_a_subtree_whose_order_is_sent_midway_is_not_lost(
+    client, page, superuser, smartling_project, a_background_worker
+):
     order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
     add_children(page, 3)
     client.force_login(superuser)
-    # Make sure that the subtree is queued to join the order.
-    held = hold_the_subtree_task(mocker)
 
     assert wls_models.Order.objects.count() == 1
 
@@ -423,9 +405,9 @@ def test_a_subtree_whose_order_is_sent_midway_is_not_lost(client, page, superuse
     )
     # The order gets submitted before the background task can add the subtree to it.
     order.submit(user=superuser)
-    assert len(held) == 1
+    assert len(a_background_worker) == 1
     # The background task processes the subtree.
-    held[0]()
+    a_background_worker[0]()
 
     # The order went to Smartling holding only the page itself. Each stranded
     # descendant follows as its own job.
@@ -539,12 +521,12 @@ def test_a_name_already_taken_is_not_offered_for_a_subtree(client, page, superus
     assert not component_form(response)["new_order_name"].value()
 
 
-def test_a_subtree_whose_order_is_deleted_midway_is_not_lost(client, page, superuser, smartling_project, mocker):
+def test_a_subtree_whose_order_is_deleted_midway_is_not_lost(
+    client, page, superuser, smartling_project, a_background_worker
+):
     order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
     add_children(page, 3)
     client.force_login(superuser)
-    # Make sure that the subtree is queued to join the order.
-    held = hold_the_subtree_task(mocker)
     assert wls_models.Order.objects.count() == 1
 
     client.post(
@@ -557,7 +539,7 @@ def test_a_subtree_whose_order_is_deleted_midway_is_not_lost(client, page, super
     wls_models.Order.objects.filter(pk=order.pk).delete()
     assert wls_models.Order.objects.count() == 0
     # The background task processes the subtree.
-    held[0]()
+    a_background_worker[0]()
 
     # Each stranded descendant follows as its own job.
     assert wls_models.Job.objects.count() == 3

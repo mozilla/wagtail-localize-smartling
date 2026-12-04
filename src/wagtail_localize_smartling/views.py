@@ -33,6 +33,7 @@ from .templatetags.wagtail_localize_smartling_admin_tags import smartling_job_ur
 from .utils import (
     format_smartling_project_url,
     get_wagtail_source_locale,
+    subtree_pages_arrive_later,
     suggest_source_locale,
 )
 from .viewsets import OrderPermissionPolicy
@@ -279,6 +280,14 @@ class SmartlingSubmitTranslationMixin(SubmitTranslationView if TYPE_CHECKING els
             return super().get_success_message(locales)  # pyright: ignore[reportAttributeAccessIssue]
 
         message = self.get_order_success_message(order)
+        if self._subtree_is_still_arriving():
+            message = "{} {}".format(
+                message,
+                gettext(
+                    "The pages in its subtree are being added in the background and will appear on the order shortly."
+                ),
+            )
+
         if not OrderPermissionPolicy(Order).user_has_permission_for_instance(self.request.user, "change", order):
             return f"{message} {gettext('Someone who manages Smartling orders will need to send it.')}"
 
@@ -288,6 +297,14 @@ class SmartlingSubmitTranslationMixin(SubmitTranslationView if TYPE_CHECKING els
             reverse("wagtail_localize_smartling_jobs:edit", args=(order.pk,)),
             gettext("Review and send the order."),
         )
+
+    def _subtree_is_still_arriving(self) -> bool:
+        """Whether this submission left a subtree for a worker to add to the order."""
+        if not subtree_pages_arrive_later():
+            return False
+
+        component_form = self._smartling_component_form()
+        return component_form is not None and component_form.adds_a_subtree
 
     def _smartling_component_form(self) -> JobForm | None:
         """This library's own form on the submit page, once it has been cleaned."""
