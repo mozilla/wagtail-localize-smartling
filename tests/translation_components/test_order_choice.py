@@ -12,7 +12,6 @@ from bs4 import BeautifulSoup
 from django.urls import reverse
 from django.utils import timezone
 from wagtail.models import Locale
-from wagtail_localize.views import submit_translations
 
 from wagtail_localize_smartling import models as wls_models
 
@@ -63,23 +62,6 @@ def add_children(page, count):
 
 def add_page_to_order(order, page, user):
     OrderItemFactory(order=order, translation_source=TranslationSourceFactory(source_instance=page), added_by=user)
-
-
-def hold_the_subtree_task(mocker):
-    """
-    Keep wagtail-localize's descendant task from running inline.
-
-    The default test backend runs it inside the same request, which leaves no
-    window for the order to change in between; a real worker runs it minutes
-    later, and that is the timing worth testing.
-    """
-    held = []
-    mocker.patch.object(
-        submit_translations.background,
-        "enqueue",
-        side_effect=lambda func, args, kwargs: held.append(lambda: func(*args, **kwargs)),
-    )
-    return held
 
 
 def submit_data(page, include_subtree=False, **component_fields):
@@ -405,12 +387,12 @@ def test_a_subtree_starting_a_new_order_creates_only_one_order(client, page, sup
     assert wls_models.Job.objects.count() == 0
 
 
-def test_a_subtree_whose_order_is_sent_midway_is_not_lost(client, page, superuser, smartling_project, mocker):
+def test_a_subtree_whose_order_is_sent_midway_is_not_lost(
+    client, page, superuser, smartling_project, a_background_worker
+):
     order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
     add_children(page, 3)
     client.force_login(superuser)
-    # Make sure that the subtree is queued to join the order.
-    held = hold_the_subtree_task(mocker)
 
     assert wls_models.Order.objects.count() == 1
 
@@ -423,9 +405,9 @@ def test_a_subtree_whose_order_is_sent_midway_is_not_lost(client, page, superuse
     )
     # The order gets submitted before the background task can add the subtree to it.
     order.submit(user=superuser)
-    assert len(held) == 1
+    assert len(a_background_worker) == 1
     # The background task processes the subtree.
-    held[0]()
+    a_background_worker[0]()
 
     # The order went to Smartling holding only the page itself. Each stranded
     # descendant follows as its own job.
@@ -518,6 +500,30 @@ def test_a_new_order_for_a_subtree_is_named_after_its_root_page(client, page, su
     assert f'value="{page.title}"' in page_text(response)
 
 
+def test_a_refused_submission_still_suggests_the_order_name(client, page, superuser):
+    add_children(page, 1)
+    client.force_login(superuser)
+
+    # The user submits an invalid form (no locale is picked).
+    response = client.post(
+        submit_url(page),
+        {f"{COMPONENT_PREFIX}-enabled": True, f"{COMPONENT_PREFIX}-due_date": ""},
+    )
+
+    # The page title is still suggessted as the new order name.
+    assert component_form(response)["new_order_name"].value() == page.title
+
+
+def test_an_order_name_the_editor_cleared_is_not_suggested_again(client, page, superuser):
+    add_children(page, 1)
+    client.force_login(superuser)
+
+    response = client.post(submit_url(page), submit_data(page, how_to_send_choice="new", new_order_name=""))
+
+    assert "Give the order a name." in page_text(response)
+    assert component_form(response)["new_order_name"].value() == ""
+
+
 def test_a_page_without_descendants_does_not_prefill_an_order_name(client, page, superuser):
     client.force_login(superuser)
 
@@ -527,9 +533,6 @@ def test_a_page_without_descendants_does_not_prefill_an_order_name(client, page,
 
 
 def test_a_name_already_taken_is_not_offered_for_a_subtree(client, page, superuser):
-    # Offering a name the form would then refuse sends the editor round a
-    # loop they did not start.
-
     OrderFactory(submitted_at=None, created_by=superuser, name=page.title)
     add_children(page, 1)
     client.force_login(superuser)
@@ -539,12 +542,12 @@ def test_a_name_already_taken_is_not_offered_for_a_subtree(client, page, superus
     assert not component_form(response)["new_order_name"].value()
 
 
-def test_a_subtree_whose_order_is_deleted_midway_is_not_lost(client, page, superuser, smartling_project, mocker):
+def test_a_subtree_whose_order_is_deleted_midway_is_not_lost(
+    client, page, superuser, smartling_project, a_background_worker
+):
     order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
     add_children(page, 3)
     client.force_login(superuser)
-    # Make sure that the subtree is queued to join the order.
-    held = hold_the_subtree_task(mocker)
     assert wls_models.Order.objects.count() == 1
 
     client.post(
@@ -557,7 +560,7 @@ def test_a_subtree_whose_order_is_deleted_midway_is_not_lost(client, page, super
     wls_models.Order.objects.filter(pk=order.pk).delete()
     assert wls_models.Order.objects.count() == 0
     # The background task processes the subtree.
-    held[0]()
+    a_background_worker[0]()
 
     # Each stranded descendant follows as its own job.
     assert wls_models.Job.objects.count() == 3
@@ -641,11 +644,7 @@ def test_an_order_deleted_mid_edit_does_not_leave_an_empty_dropdown(client, page
 
 
 def test_the_form_keeps_the_markup_the_order_choice_script_reaches_into(client, page, superuser):
-    """
-    The script finds the rows to hide in markup that belongs to Wagtail and to
-    wagtail-localize, so an upgrade that renames any of it would leave every
-    field on screen with nothing to say so.
-    """
+    """Catch renaming of wagtail and wagtail-localize fields that the script expects."""
     OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
     add_children(page, 1)
     client.force_login(superuser)
@@ -683,125 +682,17 @@ def test_a_refused_field_is_marked_the_way_the_order_choice_script_looks_for(cli
     assert refused_row.select_one(".error-message") is not None
 
 
-def test_a_subtree_submission_records_what_the_order_is_waiting_for(client, page, superuser, smartling_project):
-    """Submitting with include_subtree=True records the number of pages the order should have."""
-    order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
-    add_page_to_order(order, InfoPageFactory(parent=page.get_parent(), title="Already here"), superuser)
-    add_children(page, 3)
-    client.force_login(superuser)
-    assert order.page_count_when_complete != 5
-    assert order.order_items.count() == 1
-
-    client.post(
-        submit_url(page),
-        submit_data(page, how_to_send_choice="existing", order=order.pk, include_subtree=True),
-    )
-
-    order.refresh_from_db()
-    assert order.page_count_when_complete == 5
-    # Tied to what arrived, so that a number nothing can reach would fail here.
-    assert order.order_items.count() == 5
-
-
-def test_a_late_subtree_does_not_raise_what_the_order_is_waiting_for(
-    client, page, superuser, smartling_project, mocker
-):
-    order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
-    add_children(page, 3)
-    client.force_login(superuser)
-    held = hold_the_subtree_task(mocker)
-
-    client.post(
-        submit_url(page),
-        submit_data(page, how_to_send_choice="existing", order=order.pk, include_subtree=True),
-    )
-
-    # At this point the order has 1 item, but we have recorded that it should
-    # have 4 when it is complete.
-    order.refresh_from_db()
-    assert order.order_items.count() == 1
-    assert order.page_count_when_complete == 4
-
-    held[0]()
-
-    # Now that the held task runs, it updates the order's order_items.
-    order.refresh_from_db()
-    assert order.order_items.count() == 4
-    assert order.page_count_when_complete == 4
-
-
-def test_a_single_page_leaves_the_order_waiting_for_nothing(client, page, superuser, smartling_project):
+def test_a_page_with_descendants_joins_alone_when_the_subtree_is_not_ticked(client, page, superuser, smartling_project):
     order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
     add_children(page, 3)
     client.force_login(superuser)
 
     client.post(submit_url(page), submit_data(page, how_to_send_choice="existing", order=order.pk))
 
-    order.refresh_from_db()
     assert order.order_items.count() == 1
-    assert order.page_count_when_complete is None
 
 
-def test_a_subtree_starting_an_order_records_what_it_is_waiting_for(client, page, superuser, smartling_project):
-    """A new order is written as the first page joins, so it carries the count from the start."""
-    add_children(page, 3)
-    client.force_login(superuser)
-
-    client.post(
-        submit_url(page),
-        submit_data(page, how_to_send_choice="new", new_order_name="WNP 157", include_subtree=True),
-    )
-
-    order = wls_models.Order.objects.get()
-    assert order.page_count_when_complete == 4
-    assert order.order_items.count() == 4
-
-
-def test_a_second_subtree_adds_to_what_the_order_is_waiting_for(client, page, superuser, smartling_project, mocker):
-    """
-    Two subtrees collected at once are what the order waits for, not the later
-    of the two. Sending stops short otherwise, and a send cannot be undone.
-    """
-    order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
-    sibling = InfoPageFactory(parent=page.get_parent(), title="Sibling section")
-    add_children(page, 3)
-    add_children(sibling, 1)
-    client.force_login(superuser)
-    held = hold_the_subtree_task(mocker)
-
-    # Add both the page and its sibling to the order.
-    for submitted_page in (page, sibling):
-        client.post(
-            submit_url(submitted_page),
-            submit_data(submitted_page, how_to_send_choice="existing", order=order.pk, include_subtree=True),
-        )
-    # Run in the opposite order: nothing makes two background tasks finish in
-    # the order they were queued, and the later one must not be overwritten by
-    # a count the earlier one worked out before the second subtree existed.
-    for run_held_task in reversed(held):
-        run_held_task()
-
-    order.refresh_from_db()
-    assert order.order_items.count() == 6
-    assert order.page_count_when_complete == 6
-
-
-def test_an_order_sent_mid_edit_is_not_left_waiting_for_a_refused_subtree(client, page, superuser, smartling_project):
-    order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
-    add_children(page, 3)
-    client.force_login(superuser)
-    data = submit_data(page, how_to_send_choice="existing", order=order.pk, include_subtree=True)
-
-    order.submitted_at = timezone.now()
-    order.save(update_fields=["submitted_at"])
-    client.post(submit_url(page), data)
-
-    # Since the order has already been submitted, it is not waiting for any more pages.
-    order.refresh_from_db()
-    assert order.page_count_when_complete is None
-
-
-def test_pages_already_in_the_order_are_not_counted_twice(client, page, superuser, smartling_project):
+def test_a_page_sent_to_an_order_twice_is_held_once(client, page, superuser, smartling_project):
     """An order holds a page once however often it is sent there."""
     order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
     add_children(page, 3)
@@ -818,23 +709,18 @@ def test_pages_already_in_the_order_are_not_counted_twice(client, page, superuse
         submit_data(page, how_to_send_choice="existing", order=order.pk, include_subtree=True),
     )
 
-    order.refresh_from_db()
     assert order.order_items.count() == 4
-    assert order.page_count_when_complete == 4
 
     # The child is added again, but the order's pages do not change.
     client.post(
         submit_url(first_child),
         submit_data(first_child, how_to_send_choice="existing", order=order.pk),
     )
-    order.refresh_from_db()
     assert order.order_items.count() == 4
-    assert order.page_count_when_complete == 4
 
 
-def test_sending_the_same_subtree_for_another_locale_does_not_raise_what_it_expects(
-    client, page, superuser, smartling_project
-):
+def test_a_subtree_sent_for_a_second_locale_adds_locales_not_pages(client, page, superuser, smartling_project):
+    """A page already on the order gains the second send's locales instead of joining again."""
     order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
     add_children(page, 3)
     client.force_login(superuser)
@@ -845,31 +731,13 @@ def test_sending_the_same_subtree_for_another_locale_does_not_raise_what_it_expe
     client.post(submit_url(page), {**data, "locales": target_locales[:1]})
     client.post(submit_url(page), {**data, "locales": target_locales[1:]})
 
-    order.refresh_from_db()
     assert order.order_items.count() == 4
-    assert order.page_count_when_complete == 4
-
-
-def test_a_page_joining_a_collecting_order_raises_what_it_expects(client, page, superuser, smartling_project, mocker):
-    order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
-    add_children(page, 3)
-    unrelated = InfoPageFactory(parent=page.get_parent(), title="Unrelated page")
-    client.force_login(superuser)
-    hold_the_subtree_task(mocker)
-
-    client.post(
-        submit_url(page),
-        submit_data(page, how_to_send_choice="existing", order=order.pk, include_subtree=True),
-    )
-    client.post(submit_url(unrelated), submit_data(unrelated, how_to_send_choice="existing", order=order.pk))
-
-    order.refresh_from_db()
-    assert order.order_items.count() == 2
-    assert order.page_count_when_complete == 5  # 2 pages already in it, plus the 3 from the subtree
+    page_item = order.order_items.get(translation_source__object_id=page.translation_key)
+    assert set(page_item.translations.values_list("target_locale_id", flat=True)) == set(target_locales)
 
 
 def test_a_submission_with_smartling_switched_off_leaves_the_order_alone(client, page, superuser, smartling_project):
-    """Nothing joins an order when the component is disabled, so nothing is expected of it."""
+    """Nothing joins an order when the component is disabled."""
     order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
     add_children(page, 3)
     client.force_login(superuser)
@@ -878,13 +746,11 @@ def test_a_submission_with_smartling_switched_off_leaves_the_order_alone(client,
 
     client.post(submit_url(page), data)
 
-    order.refresh_from_db()
     assert order.order_items.count() == 0
-    assert order.page_count_when_complete is None
 
 
-def test_a_snippet_leaves_the_order_waiting_for_nothing(client, superuser, smartling_project):
-    """A snippet has no subtree, so it promises nothing beyond itself."""
+def test_a_snippet_with_the_subtree_box_forced_on_joins_as_one_page(client, superuser, smartling_project):
+    """A snippet has no descendants, so the subtree box changes nothing about what joins."""
     snippet = InfoSnippetFactory(content="Test snippet")
     order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
     client.force_login(superuser)
@@ -901,12 +767,10 @@ def test_a_snippet_leaves_the_order_waiting_for_nothing(client, superuser, smart
             f"{COMPONENT_PREFIX}-due_date": "",
             f"{COMPONENT_PREFIX}-how_to_send_choice": "existing",
             f"{COMPONENT_PREFIX}-order": order.pk,
-            # Ticked by hand: the snippet form has no such box, and the count
-            # is gated on the object really having descendants, not on this.
+            # Ticked by hand: the snippet form has no such box, and carrying a
+            # subtree is gated on the object really having descendants.
             "include_subtree": "on",
         },
     )
 
-    order.refresh_from_db()
     assert order.order_items.count() == 1
-    assert order.page_count_when_complete is None

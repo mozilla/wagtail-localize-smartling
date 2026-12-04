@@ -26,7 +26,7 @@ from django.db.models import (
     Value,
     When,
 )
-from django.db.models.functions import Coalesce, Greatest, Lower
+from django.db.models.functions import Coalesce, Lower
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.functional import Promise
@@ -249,6 +249,10 @@ def get_order_state_case() -> Case:
     )
 
 
+class NothingToTranslateError(ValueError):
+    """An order whose every page is left out of the send, so no job is made."""
+
+
 class Order(models.Model):
     """
     A batch of pages submitted to Smartling together, with the metadata that
@@ -299,12 +303,6 @@ class Order(models.Model):
             "Smartling shows it for each job, which connects it to the Order it came from."
         ),
     )
-    # Sometimes, an order is created for a page and its subtree, but the subtree
-    # pages themselves are added by a background task (after the user makes the
-    # translation request). Until the subtree pages are added, the order is
-    # waiting on pages to be collected.
-    page_count_when_complete = models.PositiveIntegerField(null=True, editable=False)
-
     # The fields whose values reach translators: the job's name, description
     # and due date are built from these. Not contributors, which also reaches
     # the description but, as an M2M, changes after the row is saved.
@@ -409,17 +407,6 @@ class Order(models.Model):
     @property
     def is_draft(self) -> bool:
         return self.submitted_at is None
-
-    def record_page_count_when_complete(self, page_count: int) -> None:
-        """
-        Record how many pages this order ends up holding.
-
-        Never lowers the number: a count is worked out before the pages it
-        counts have joined, so one worked out earlier must not overwrite one
-        that has since accounted for more.
-        """
-        already_recorded = Coalesce("page_count_when_complete", Value(0))
-        Order.objects.filter(pk=self.pk).update(page_count_when_complete=Greatest(already_recorded, Value(page_count)))
 
     @property
     def dropped_page_names(self) -> str:
@@ -531,15 +518,17 @@ class Order(models.Model):
 
         raise ValueError(f"Order {self.pk} has been sent under every name there is room for")
 
-    def submit(
+    def get_order_items_to_send(
         self,
         *,
-        user: AbstractBaseUser,
-        job_name: str | None = None,
         items: "Iterable[OrderItem] | None" = None,
         translations: Iterable[Translation] | None = None,
-    ) -> "Job":
-        """Create the one Smartling job that carries every page of this order."""
+    ) -> "tuple[list[tuple[OrderItem, list[Translation]]], list[OrderItem]]":
+        """
+        Split the order's items into:
+         - sent to Smartling, each with the corresponding translations
+         - left out, since no translation is available for them
+        """
         order_items = list(items if items is not None else self.order_items.select_related("translation_source"))
         wanted_translations = set(
             translations
@@ -547,13 +536,8 @@ class Order(models.Model):
             else Translation.objects.filter(smartling_order_items__order=self, enabled=True)
         )
 
-        # A due date that has already passed reaches translators as overdue on
-        # arrival, which is worse than none.
-        due_date = self.due_date if self.due_date and self.due_date >= timezone.now() else None
-        self.dropped_due_date = self.due_date if due_date is None else None
-
         order_items_to_send = []
-        self.dropped_order_items = []
+        left_out_order_items = []
         for order_item in order_items:
             wanted_for_order_item = [
                 translation
@@ -565,10 +549,30 @@ class Order(models.Model):
             else:
                 # Smartling cannot authorize a file with no strings in it, and
                 # one such file leaves the whole job stuck.
-                self.dropped_order_items.append(order_item)
+                left_out_order_items.append(order_item)
+
+        return order_items_to_send, left_out_order_items
+
+    def submit(
+        self,
+        *,
+        user: AbstractBaseUser,
+        job_name: str | None = None,
+        items: "Iterable[OrderItem] | None" = None,
+        translations: Iterable[Translation] | None = None,
+    ) -> "Job":
+        """Create the one Smartling job that carries every page of this order."""
+        # A due date that has already passed reaches translators as overdue on
+        # arrival, which is worse than none.
+        due_date = self.due_date if self.due_date and self.due_date >= timezone.now() else None
+        self.dropped_due_date = self.due_date if due_date is None else None
+
+        order_items_to_send, self.dropped_order_items = self.get_order_items_to_send(
+            items=items, translations=translations
+        )
 
         if not order_items_to_send:
-            raise ValueError(f"Order {self.pk} has no pages to translate")
+            raise NothingToTranslateError(f"Order {self.pk} has no pages to translate")
 
         job_name = job_name or self.suggested_job_name()
         # Checked here as well as in clean(), because the prefix can grow

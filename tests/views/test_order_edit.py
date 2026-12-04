@@ -18,16 +18,6 @@ from tests.factories import OrderFactory
 
 pytestmark = pytest.mark.django_db
 
-# The badge shown beside the order's state while it holds fewer pages than it
-# expects.
-COLLECTING_BADGE = ".order-screen__collecting"
-
-
-def collecting_badge(content: str) -> str | None:
-    """What the collecting badge says, or None when the screen is not showing one."""
-    badge = BeautifulSoup(content, "html.parser").select_one(COLLECTING_BADGE)
-    return None if badge is None else " ".join(badge.get_text().split())
-
 
 def edit_url(order) -> str:
     return reverse("wagtail_localize_smartling_jobs:edit", args=(order.pk,))
@@ -216,19 +206,44 @@ def test_the_draft_screen_same_db_query_count_whatever_its_size(client, superuse
     assert count_queries_for(eight_pages) == count_queries_for(two_pages)
 
 
-def test_a_malformed_removal_is_refused_rather_than_crashing(client, superuser, root_page):
+def test_a_malformed_removal_is_not_found_rather_than_crashing(client, superuser, root_page):
     page = InfoPageFactory(parent=root_page, title="Firefox release notes")
     order = draft_order_with_one_page(page, superuser)
     client.force_login(superuser)
 
-    response = client.post(edit_url(order), {"action-remove-item": "not-a-pk"})
+    # Followed, because the test app's LocaleMiddleware answers an unprefixed
+    # 404 by redirecting to the /en/ URL, which is a 404 of its own.
+    response = client.post(edit_url(order), {"action-remove-item": "not-a-pk"}, follow=True)
 
-    assert response.status_code == 200
+    assert response.status_code == 404
     assert order.order_items.count() == 1
 
 
-def test_removing_a_page_that_is_not_on_this_order_removes_nothing_and_says_nothing(client, superuser, root_page):
-    """Two tabs on one draft: the second click must not claim a removal that never happened."""
+def test_removing_a_page_twice_says_nothing_the_second_time(client, superuser, root_page):
+    """
+    Removing a page that is not on an order must not claim a removal, and should
+    not disrupt the user's workflow.
+
+    Scenarios that could trigger this behavior:
+      - a double click
+      - having two tabs of the same draft open, and removing the same page from
+        both tabs
+    """
+    order = draft_order_with_one_page(InfoPageFactory(parent=root_page, title="Firefox release notes"), superuser)
+    removal = {"action-remove-item": str(order.order_items.get().pk)}
+    client.force_login(superuser)
+
+    # Followed, so each response reads its own messages off the queue the way a
+    # browser does, and the first removal's cannot be read as the second's.
+    first = client.post(edit_url(order), removal, follow=True)
+    second = client.post(edit_url(order), removal, follow=True)
+
+    assert "does not delete the translation" in reported_messages(first)
+    assert second.status_code == 200
+    assert "does not delete the translation" not in reported_messages(second)
+
+
+def test_removing_a_page_that_is_on_another_order_is_not_found(client, superuser, root_page):
     order = draft_order_with_one_page(InfoPageFactory(parent=root_page, title="Firefox release notes"), superuser)
     other_order = draft_order_with_one_page(InfoPageFactory(parent=root_page, title="Another order"), superuser)
     other_item = other_order.order_items.get()
@@ -236,8 +251,8 @@ def test_removing_a_page_that_is_not_on_this_order_removes_nothing_and_says_noth
 
     response = client.post(edit_url(order), {"action-remove-item": str(other_item.pk)}, follow=True)
 
+    assert response.status_code == 404
     assert other_order.order_items.count() == 1
-    assert "does not delete the translation" not in reported_messages(response)
 
 
 def test_a_page_left_out_of_the_send_is_not_called_already_translated(client, superuser, root_page, smartling_project):
@@ -408,76 +423,79 @@ def test_an_ordinary_editor_can_open_submit_and_read_an_order(client, editor_use
     assert client.get(inspect_url(order)).status_code == 200
 
 
-def test_the_draft_screen_says_how_many_pages_are_still_coming(client, superuser, root_page):
-    page = InfoPageFactory(parent=root_page, title="Firefox release notes")
-    order = draft_order_with_one_page(page, superuser)
-    order.page_count_when_complete = 13
-    order.save(update_fields=["page_count_when_complete"])
+def test_submitting_a_sent_order_again_keeps_its_one_job(client, superuser, root_page, smartling_project):
+    order = draft_order_with_one_page(InfoPageFactory(parent=root_page), superuser)
+    submission = {"name": order.name, "notes": "", "due_date": "", "action-submit-order": "1"}
     client.force_login(superuser)
 
-    content = client.get(edit_url(order)).content.decode()
+    client.post(edit_url(order), submission)
+    client.post(edit_url(order), submission)
 
-    assert collecting_badge(content) == "1 of 13 pages collected"
+    assert order.jobs.count() == 1
 
 
-def test_the_count_of_collected_pages_is_a_badge_beside_the_state(client, superuser, root_page):
-    """A sentence in a paragraph is missed; the badges are where a reader looks first."""
-    page = InfoPageFactory(parent=root_page, title="Firefox release notes")
-    order = draft_order_with_one_page(page, superuser)
-    order.page_count_when_complete = 13
-    order.save(update_fields=["page_count_when_complete"])
+def test_a_job_name_problem_is_reported_as_a_failed_send(client, superuser, root_page, mocker):
+    order = draft_order_with_one_page(InfoPageFactory(parent=root_page), superuser)
+    mocker.patch.object(wls_models.Order, "submit", side_effect=ValueError("A Smartling job is already called 'x'"))
     client.force_login(superuser)
 
-    soup = BeautifulSoup(client.get(edit_url(order)).content.decode(), "html.parser")
-
-    intro = soup.select_one(".order-screen__intro")
-    badges = [" ".join(badge.get_text().split()) for badge in intro.select(".w-status")]
-    assert badges == [order.state_label, "1 of 13 pages collected"]
-
-
-def test_the_draft_screen_is_quiet_once_every_page_has_arrived(client, superuser, root_page):
-    page = InfoPageFactory(parent=root_page, title="Firefox release notes")
-    order = draft_order_with_one_page(page, superuser)
-    order.page_count_when_complete = 1
-    order.save(update_fields=["page_count_when_complete"])
-    client.force_login(superuser)
-
-    content = client.get(edit_url(order)).content.decode()
-
-    assert collecting_badge(content) is None
-
-
-def test_the_draft_screen_of_an_order_that_waits_for_nothing_is_quiet(client, superuser, root_page):
-    """An order nobody promised anything about says nothing about what it holds."""
-    page = InfoPageFactory(parent=root_page, title="Firefox release notes")
-    order = draft_order_with_one_page(page, superuser)
-    client.force_login(superuser)
-
-    response = client.get(edit_url(order))
-
-    assert response.status_code == 200
-    assert collecting_badge(response.content.decode()) is None
-
-
-def test_removing_a_page_stops_the_order_waiting_for_it(client, superuser, root_page):
-    page = InfoPageFactory(parent=root_page, title="Firefox release notes")
-    order = draft_order_with_one_page(page, superuser)
-    order.page_count_when_complete = 1
-    order.save(update_fields=["page_count_when_complete"])
-    client.force_login(superuser)
-
-    client.post(edit_url(order), {"action-remove-item": str(order.order_items.get().pk)})
-
+    response = client.post(
+        edit_url(order),
+        {"name": order.name, "notes": "", "due_date": "", "action-submit-order": "1"},
+        follow=True,
+    )
     order.refresh_from_db()
-    assert order.page_count_when_complete == 0
-    assert collecting_badge(client.get(edit_url(order)).content.decode()) is None
+
+    assert order.is_draft
+    assert reported_messages(response).strip() == (
+        f"'{order.name}' could not be sent to Smartling. Your changes were saved; try again."
+    )
 
 
-def test_an_order_waiting_for_its_first_page_reads_in_the_singular(client, superuser):
-    """The singular wording is only reachable before anything has arrived."""
-    order = OrderFactory(submitted_at=None, created_by=superuser)
-    order.page_count_when_complete = 1
-    order.save(update_fields=["page_count_when_complete"])
+def test_the_draft_screen_warns_before_leaving_out_a_page_with_no_locale(client, superuser, root_page):
+    order = draft_order_with_one_page(InfoPageFactory(parent=root_page, title="Firefox release notes"), superuser)
+    page_with_no_locale = InfoPageFactory(parent=root_page, title="Nobody ticked a locale")
+    source, _ = TranslationSource.get_or_create_from_instance(page_with_no_locale)
+    wls_models.OrderItem.objects.create(order=order, translation_source=source, added_by=superuser)
     client.force_login(superuser)
 
-    assert collecting_badge(client.get(edit_url(order)).content.decode()) == "0 of 1 page collected"
+    content = client.get(edit_url(order)).content.decode()
+
+    assert "Submitting creates one Smartling job containing that page." in content
+    assert "One page has no locale ticked and will be left out." in content
+
+
+def test_an_order_with_no_locale_ticked_offers_nothing_to_submit(client, superuser, root_page):
+    page = InfoPageFactory(parent=root_page, title="Firefox release notes")
+    source, _ = TranslationSource.get_or_create_from_instance(page)
+    order = OrderFactory(submitted_at=None, created_by=superuser)
+    wls_models.OrderItem.objects.create(order=order, translation_source=source, added_by=superuser)
+    client.force_login(superuser)
+
+    content = client.get(edit_url(order)).content.decode()
+
+    assert "Submit to Smartling" not in content
+    assert "No page in this order has a locale ticked" in content
+
+
+def test_the_draft_screen_says_subtree_pages_arrive_in_the_background(
+    client, superuser, root_page, a_background_worker
+):
+    page = InfoPageFactory(parent=root_page, title="Firefox release notes")
+    order = draft_order_with_one_page(page, superuser)
+    client.force_login(superuser)
+
+    content = client.get(edit_url(order)).content.decode()
+
+    assert "Pages added as part of a subtree arrive in the background" in content
+
+
+def test_the_draft_screen_is_quiet_where_pages_cannot_arrive_late(client, superuser, root_page):
+    """Without a worker every page has joined before the screen can be opened."""
+    page = InfoPageFactory(parent=root_page, title="Firefox release notes")
+    order = draft_order_with_one_page(page, superuser)
+    client.force_login(superuser)
+
+    content = client.get(edit_url(order)).content.decode()
+
+    assert "arrive in the background" not in content

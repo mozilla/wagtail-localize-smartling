@@ -9,6 +9,7 @@ class OrderPagesPanel(Panel):
 
     def __init__(self, **kwargs):
         kwargs.setdefault("heading", _("Pages"))
+        kwargs.setdefault("classname", "order-coverage-panel")
         super().__init__(**kwargs)
 
     class BoundPanel(Panel.BoundPanel):
