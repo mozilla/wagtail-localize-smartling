@@ -96,8 +96,6 @@
             if (sendNowRow) {
                 sendNowRow.style.display = 'none';
             }
-            // Hiding is not enough: a radio decides what happens, so a
-            // keyboard user must not be able to reach one that is off screen.
             sendNowRadio.disabled = true;
             if (note) {
                 note.hidden = false;
@@ -137,7 +135,6 @@
     }
 
     function onChoiceChanged() {
-        // A choice the editor makes is theirs to keep.
         scriptMovedChoice = false;
         onEditorChanged();
     }
@@ -150,9 +147,7 @@
 
         choiceRadios.forEach((radio) => {
             radio.addEventListener('change', onChoiceChanged);
-            // Clicking the option that is already selected fires no change
-            // event, and re-picking what the script picked is still a choice
-            // the editor has made.
+            // Handle the editor's choice to re-pick what the script picked.
             radio.addEventListener('click', onChoiceChanged);
         });
 

@@ -533,9 +533,6 @@ def test_a_page_without_descendants_does_not_prefill_an_order_name(client, page,
 
 
 def test_a_name_already_taken_is_not_offered_for_a_subtree(client, page, superuser):
-    # Offering a name the form would then refuse sends the editor round a
-    # loop they did not start.
-
     OrderFactory(submitted_at=None, created_by=superuser, name=page.title)
     add_children(page, 1)
     client.force_login(superuser)
@@ -647,11 +644,7 @@ def test_an_order_deleted_mid_edit_does_not_leave_an_empty_dropdown(client, page
 
 
 def test_the_form_keeps_the_markup_the_order_choice_script_reaches_into(client, page, superuser):
-    """
-    The script finds the rows to hide in markup that belongs to Wagtail and to
-    wagtail-localize, so an upgrade that renames any of it would leave every
-    field on screen with nothing to say so.
-    """
+    """Catch renaming of wagtail and wagtail-localize fields that the script expects."""
     OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
     add_children(page, 1)
     client.force_login(superuser)
