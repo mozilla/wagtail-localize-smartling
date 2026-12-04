@@ -303,7 +303,6 @@ class Order(models.Model):
             "Smartling shows it for each job, which connects it to the Order it came from."
         ),
     )
-
     # The fields whose values reach translators: the job's name, description
     # and due date are built from these. Not contributors, which also reaches
     # the description but, as an M2M, changes after the row is saved.

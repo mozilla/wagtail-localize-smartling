@@ -46,6 +46,9 @@
                 {% endblocktranslate %}
             </p>
         {% endif %}
+        {% if subtree_pages_arrive_later %}
+            <p>{% trans "Pages added as part of a subtree arrive in the background; refresh before sending to be sure they are all here." %}</p>
+        {% endif %}
     </div>
     {{ block.super }}
 {% endblock %}
