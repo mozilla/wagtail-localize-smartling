@@ -500,6 +500,30 @@ def test_a_new_order_for_a_subtree_is_named_after_its_root_page(client, page, su
     assert f'value="{page.title}"' in page_text(response)
 
 
+def test_a_refused_submission_still_suggests_the_order_name(client, page, superuser):
+    add_children(page, 1)
+    client.force_login(superuser)
+
+    # The user submits an invalid form (no locale is picked).
+    response = client.post(
+        submit_url(page),
+        {f"{COMPONENT_PREFIX}-enabled": True, f"{COMPONENT_PREFIX}-due_date": ""},
+    )
+
+    # The page title is still suggessted as the new order name.
+    assert component_form(response)["new_order_name"].value() == page.title
+
+
+def test_an_order_name_the_editor_cleared_is_not_suggested_again(client, page, superuser):
+    add_children(page, 1)
+    client.force_login(superuser)
+
+    response = client.post(submit_url(page), submit_data(page, how_to_send_choice="new", new_order_name=""))
+
+    assert "Give the order a name." in page_text(response)
+    assert component_form(response)["new_order_name"].value() == ""
+
+
 def test_a_page_without_descendants_does_not_prefill_an_order_name(client, page, superuser):
     client.force_login(superuser)
 
