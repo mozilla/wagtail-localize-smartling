@@ -79,17 +79,22 @@ def _get_annotated_state(order) -> str:
 
 def _read_as_a_template_would(table: CoverageTable) -> None:
     """
-    Read every value a rendered screen reads.
+    Read every value a rendered screen reads, so that none is left lazy.
 
     The purpose of this helper function is to assert db queries for reading all
     values on the page, so we want to avoid lazy calls, and instead to read all
     values.
     """
-    assert table.rows
+    assert table.rows, "An empty table reads nothing, so it measures nothing"
+    str(table.states_present)
     for row in table.rows:
-        str(row.source_instance)
+        str(row.title)
+        str(row.edit_url)
+        str(row.path)
+        str(row.order_item.added_by)
+        str(row.order_item.added_at)
         for cell in row.ordered_cells:
-            assert cell.accessible_name
+            str(cell.accessible_name)
 
 
 def _get_orders_in_every_state(page, user) -> list:
@@ -429,6 +434,10 @@ def test_table_db_count_the_same_whatever_its_size(smartling_project, root_page,
     small = _submitted_order_with_pages(root_page, superuser, page_count=2)
     large = _submitted_order_with_pages(root_page, superuser, page_count=8)
 
+    # The first build warms caches that outlive it, such as content types, so
+    # only a warm build's count is comparable.
+    _read_as_a_template_would(build_coverage_table(small))
+
     with CaptureQueriesContext(connection) as small_queries:
         _read_as_a_template_would(build_coverage_table(small))
     with CaptureQueriesContext(connection) as large_queries:
@@ -437,7 +446,6 @@ def test_table_db_count_the_same_whatever_its_size(smartling_project, root_page,
     assert len(small_queries) == len(large_queries)
 
 
-@pytest.mark.django_db
 @pytest.mark.django_db
 def test_an_order_that_was_never_saved_has_not_been_sent(superuser):
     assert wls_models.Order(name="Unsaved", created_by=superuser).state == OrderState.NOT_SENT

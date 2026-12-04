@@ -1,3 +1,5 @@
+import logging
+
 from typing import cast
 
 import django_filters
@@ -6,15 +8,25 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied
 from django.db.models import Count, OuterRef, Subquery
 from django.db.models.functions import Coalesce
+from django.http import Http404
+from django.shortcuts import redirect
+from django.urls import reverse
 from django.utils.functional import cached_property
 from django.utils.translation import gettext_lazy as _
+from django.utils.translation import ngettext
+from wagtail.admin import messages
 from wagtail.admin.filters import WagtailFilterSet
+from wagtail.admin.panels import FieldPanel, FieldRowPanel
 from wagtail.admin.ui.tables import Column, DateColumn, TitleColumn, UserColumn
 from wagtail.admin.views import generic
 from wagtail.admin.viewsets.model import ModelViewSet
 from wagtail.permission_policies import ModelPermissionPolicy
 
-from .models import Order, OrderItem
+from .models import NothingToTranslateError, Order, OrderItem
+from .panels import OrderPagesPanel
+
+
+logger = logging.getLogger(__name__)
 
 
 def get_users_for_filter(user):
@@ -111,6 +123,132 @@ class OrderIndexView(generic.IndexView):
         )
 
 
+class OrderAlreadySubmitted(Exception):
+    """Raised when the edit screen is asked for an order that has been sent."""
+
+    def __init__(self, order: Order):
+        super().__init__(f"Order {order.pk} has been submitted")
+        self.order = order
+
+
+class OrderEditView(generic.EditView):
+    """The draft screen: an order that is still being assembled."""
+
+    def dispatch(self, request, *args, **kwargs):
+        try:
+            return super().dispatch(request, *args, **kwargs)
+        except OrderAlreadySubmitted as exc:
+            messages.info(
+                request,
+                _("'%(name)s' was sent to Smartling and can no longer be edited.") % {"name": exc.order.name},
+            )
+            return redirect(reverse(self.inspect_url_name, args=(exc.order.pk,)))
+
+    def get_object(self, queryset=None):
+        order = super().get_object(queryset)
+        if not order.is_draft:
+            raise OrderAlreadySubmitted(order)
+
+        return order
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        order_items_to_send, left_out_order_items = self.object.get_order_items_to_send()
+        context["send_count"] = len(order_items_to_send)
+        context["left_out_count"] = len(left_out_order_items)
+        context["page_count"] = context["send_count"] + context["left_out_count"]
+        return context
+
+    def post(self, request, *args, **kwargs):
+        if item_pk := request.POST.get("action-remove-item"):
+            return self._remove_page(request, item_pk)
+
+        return super().post(request, *args, **kwargs)
+
+    def form_valid(self, form):
+        if "action-submit-order" not in self.request.POST:
+            return super().form_valid(form)
+
+        # Saved here rather than through super(), which would add its own
+        # "updated" message beside this one and build a redirect that is then
+        # thrown away.
+        self.object = form.save()
+        try:
+            self.object.submit(user=self.request.user)
+        except NothingToTranslateError:
+            # No page in the order has a locale left to send. Smartling was never
+            # reached, so repeating the click cannot change the outcome.
+            logger.info("Order %s had nothing left to translate", self.object.pk)
+            messages.error(
+                self.request,
+                _(
+                    "'%(name)s' has nothing left to translate, so nothing was sent. Tick a locale "
+                    "on a page's Translate form, or remove the pages that are already done."
+                )
+                % {"name": self.object.name},
+            )
+            return redirect(self.get_edit_url())
+        except Exception:
+            # Project.get_current() reaches Smartling on a cold cache, so an
+            # outage lands here on an order that is saved but not sent, as does
+            # a job name that grew too long or was taken since the order was named.
+            logger.exception("Could not submit order %s", self.object.pk)
+            messages.error(
+                self.request,
+                _("'%(name)s' could not be sent to Smartling. Your changes were saved; try again.")
+                % {"name": self.object.name},
+            )
+            return redirect(self.get_edit_url())
+
+        messages.success(self.request, _("Order '%(name)s' was sent to Smartling.") % {"name": self.object.name})
+        self._report_dropped_pages(self.object.dropped_order_items)
+
+        return redirect(self.get_inspect_url())  # pyright: ignore[reportArgumentType]
+
+    def _report_dropped_pages(self, dropped_order_items):
+        """Name the pages the send left behind."""
+        if not dropped_order_items:
+            return
+
+        messages.info(
+            self.request,
+            ngettext(
+                "One page had nothing left to send and was not included: %(pages)s.",
+                "%(count)d pages had nothing left to send and were not included: %(pages)s.",
+                len(dropped_order_items),
+            )
+            % {
+                "count": len(dropped_order_items),
+                "pages": ", ".join(item.translation_source.object_repr for item in dropped_order_items),
+            },
+        )
+
+    def _remove_page(self, request, item_pk):
+        self.object = self.get_object()
+
+        try:
+            page_was_removed = self.object.order_items.filter(pk=item_pk).delete()[0] > 0
+        except ValueError:
+            # A value the pk field cannot hold names no item on this order.
+            raise Http404 from None
+
+        if page_was_removed:
+            messages.info(
+                request,
+                _(
+                    "Removing a page from this order does not delete the translation that was already "
+                    "created for it in Wagtail. It only stops that page from being sent to Smartling "
+                    "with this order."
+                ),
+            )
+        elif OrderItem.objects.filter(pk=item_pk).exists():
+            # The request was to delete an item that exists, but not on this
+            # Order, so we return a 404 response.
+            raise Http404
+
+        return redirect(self.get_edit_url())
+
+
 class OrderDeleteView(generic.DeleteView):
     def get_object(self, queryset=None):
         order = super().get_object(queryset)
@@ -124,14 +262,23 @@ class OrderDeleteView(generic.DeleteView):
 class OrderViewSet(ModelViewSet):
     model = Order
     index_view_class = OrderIndexView
+    edit_view_class = OrderEditView
     delete_view_class = OrderDeleteView
     filterset_class = OrderReportFilterSet  # pyright: ignore[reportAssignmentType]
-    form_fields = ["name", "notes", "due_date"]
+    panels = [
+        FieldRowPanel([FieldPanel("name"), FieldPanel("due_date")]),
+        FieldPanel("notes"),
+        OrderPagesPanel(),
+    ]
     icon = "wagtail-localize-language"
     add_to_admin_menu = True
     menu_label = _("Smartling orders")  # pyright: ignore[reportAssignmentType]
     copy_view_enabled = False
     inspect_view_enabled = True
+
+    @cached_property
+    def edit_template_name(self):
+        return ["wagtail_localize_smartling/admin/order_edit.html"]
 
     # Wagtail >= 8.0 declares permission_policy as a cached_property, so a plain
     # class attribute here fails type checking.
