@@ -20,7 +20,6 @@
     const SEND_NOW = 'now';
     const NEW_ORDER = 'new';
     const EXISTING_ORDER = 'existing';
-    const STASH_KEY = 'orderChoiceValue';
 
     // Due date is in none of these: it belongs to all three options.
     const ORDER_FIELDS = ['new_order_name', 'new_order_notes', 'order'];
@@ -50,20 +49,6 @@
         return document.querySelector(`${CHOICE_SELECTOR}[value="${value}"]`);
     }
 
-    function stashValue(input) {
-        if (input.value) {
-            input.dataset[STASH_KEY] = input.value;
-            input.value = '';
-        }
-    }
-
-    function restoreValue(input) {
-        if (STASH_KEY in input.dataset) {
-            input.value = input.dataset[STASH_KEY];
-            delete input.dataset[STASH_KEY];
-        }
-    }
-
     function rowOf(input) {
         // Wagtail wraps each field, and wagtail-localize puts that wrapper in
         // a list item, so hiding the row takes the label with the input.
@@ -71,7 +56,7 @@
     }
 
     function showOrderFieldsForChoice() {
-        const fieldsInUse = FIELDS_USED_BY[chosenOption()] || [];
+        const fieldsTheChoiceUses = FIELDS_USED_BY[chosenOption()] || [];
 
         ORDER_FIELDS.forEach((fieldName) => {
             const input = document.getElementById(`id_${FIELD_PREFIX}${fieldName}`);
@@ -82,16 +67,12 @@
 
             // A row carrying its own error is on screen to be fixed, so the
             // choice does not get to hide it until the editor has moved on.
-            const keepOnScreen =
-                fieldsInUse.includes(fieldName) ||
+            const fieldIsInUse =
+                fieldsTheChoiceUses.includes(fieldName) ||
                 (errorsStillDescribeTheForm && !!row.querySelector(ERROR_SELECTOR));
 
-            row.style.display = keepOnScreen ? '' : 'none';
-            if (keepOnScreen) {
-                restoreValue(input);
-            } else {
-                stashValue(input);
-            }
+            row.style.display = fieldIsInUse ? '' : 'none';
+            input.disabled = !fieldIsInUse;
         });
     }
 
