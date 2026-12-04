@@ -7,8 +7,7 @@ import django_filters
 from django import forms
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied
-from django.db import transaction
-from django.db.models import Count, F, OuterRef, Subquery
+from django.db.models import Count, OuterRef, Subquery
 from django.db.models.functions import Coalesce
 from django.http import Http404
 from django.shortcuts import redirect
@@ -186,10 +185,6 @@ class OrderEditView(generic.EditView):
         context["send_count"] = len(order_items_to_send)
         context["left_out_count"] = len(left_out_order_items)
         context["page_count"] = context["send_count"] + context["left_out_count"]
-        expected = self.object.page_count_when_complete
-        # Decided here rather than in the template, where comparing against an
-        # order that expects nothing raises and renders as though it were False.
-        context["is_still_collecting_pages"] = expected is not None and context["page_count"] < expected
         return context
 
     def post(self, request, *args, **kwargs):
@@ -257,13 +252,7 @@ class OrderEditView(generic.EditView):
         self.object = self.get_object()
 
         try:
-            with transaction.atomic():
-                page_was_removed = self.object.order_items.filter(pk=item_pk).delete()[0] > 0
-                if page_was_removed:
-                    # The order now needs one page fewer before it is complete.
-                    Order.objects.filter(pk=self.object.pk, page_count_when_complete__gt=0).update(
-                        page_count_when_complete=F("page_count_when_complete") - 1
-                    )
+            page_was_removed = self.object.order_items.filter(pk=item_pk).delete()[0] > 0
         except ValueError:
             # A value the pk field cannot hold names no item on this order.
             raise Http404 from None
