@@ -1,0 +1,450 @@
+"""
+Fill the dev database with a page tree and one Smartling order in each state.
+
+The orders are posed in the database rather than driven through the sync code:
+every state this builds would otherwise need a real Smartling account to reach.
+"""
+
+from datetime import timedelta
+from io import StringIO
+
+from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.core.management import call_command
+from django.core.management.base import BaseCommand, CommandError
+from django.db import transaction
+from django.utils import timezone
+from wagtail.coreutils import get_supported_content_language_variant
+from wagtail.models import Locale, ModelLogEntry, Page, PageLogEntry
+from wagtail_localize.models import (
+    LocaleSynchronization,
+    TranslatableObject,
+    Translation,
+    TranslationSource,
+)
+
+from wagtail_localize_smartling.api.types import JobStatus
+from wagtail_localize_smartling.models import (
+    Job,
+    LandedTranslationTask,
+    Order,
+    OrderItem,
+    OrderState,
+)
+from wagtail_localize_smartling.signals import individual_translation_imported
+from wagtail_localize_smartling.sync import SyncJobException
+from wagtail_localize_smartling.utils import compute_content_hash
+
+from testapp.factories import InfoPageFactory
+from tests.factories import JobFactory, OrderFactory, ProjectFactory
+
+
+USERNAME = "admin"
+PASSWORD = "admin"  # noqa: S105
+
+HOSTNAME = "localhost"
+PORT = 8000
+
+
+class Command(BaseCommand):
+    help = "Replace the contents of the dev database with pages and one Smartling order per state."
+
+    def add_arguments(self, parser):
+        parser.add_argument(
+            "--noinput",
+            "--no-input",
+            action="store_false",
+            dest="interactive",
+            help="Do not ask for confirmation before deleting the current contents.",
+        )
+
+    def handle(self, *args, **options):
+        self.verbosity = options["verbosity"]
+
+        if options["interactive"] and not self.confirm():
+            self.stdout.write("Cancelled. Nothing was deleted.")
+            return
+
+        # Without this table every page write raises "no such table: cache":
+        # saving a page clears a cache key, and the testapp caches in the
+        # database. Creating a table that is already there is a no-op.
+        call_command("createcachetable", verbosity=0)
+
+        with transaction.atomic():
+            self.wipe()
+            user = self.ensure_superuser()
+            source_locale = self.ensure_locales()
+            home = self.build_home(source_locale)
+            project = ProjectFactory()
+            self.build_orders(home=home, user=user, project=project)
+            self.build_branch_with_children(home)
+
+        # After the atomic block, not inside it: publishing a translated page
+        # is deferred to an on_commit hook. That hook re-saves the parent from
+        # an instance loaded before the child existed, writing numchild=0 back
+        # over a repair made inside the block.
+        self.fixtree()
+
+        problems = Page.find_problems()
+        if any(problems):
+            raise CommandError(f"The page tree is still broken after repair: {problems}")
+
+        self.report()
+
+    # Wiping
+
+    def database_holds_content(self) -> bool:
+        return Page.objects.filter(depth__gt=1).exists() or Order.objects.exists()
+
+    def confirm(self) -> bool:
+        if not self.database_holds_content():
+            return True
+
+        self.stdout.write(
+            self.style.WARNING(
+                "This deletes every page and every Smartling order in the database "
+                f"({Page.objects.filter(depth__gt=1).count()} pages, {Order.objects.count()} orders)."
+            )
+        )
+        return input("Type 'yes' to continue, or anything else to cancel: ") == "yes"
+
+    def wipe(self) -> None:
+        """
+        Empty the database of everything this command builds.
+
+        Jobs go before orders, because Job.order is on_delete=PROTECT.
+        """
+        # Deleted here, or a second run's database differs from a first run's:
+        # PageLogEntry.page is DO_NOTHING with db_constraint=False, so deleting
+        # a page leaves its log rows behind.
+        PageLogEntry.objects.all().delete()
+        ModelLogEntry.objects.all().delete()
+        Job.objects.all().delete()
+        LandedTranslationTask.objects.all().delete()
+        Order.objects.all().delete()
+        Translation.objects.all().delete()
+        TranslationSource.objects.all().delete()
+        TranslatableObject.objects.all().delete()
+
+        # Repaired before the delete, not only after: a page whose parent
+        # reports numchild=0 survives both a Wagtail delete and a Django
+        # cascade. The next run would seed on top of the survivors.
+        self.fixtree()
+        Page.objects.filter(depth__gt=1).delete()
+        self.fixtree()
+
+        survivors = Page.objects.filter(depth__gt=1).count()
+        if survivors:
+            raise CommandError(f"{survivors} pages survived the wipe; the page tree needs fixing by hand")
+
+    def fixtree(self) -> None:
+        """Repair the page tree, quietly: fixtree reports to stdout whatever its verbosity."""
+        call_command("fixtree", "--full", interactive=False, stdout=StringIO())
+
+    # Setup
+
+    def ensure_superuser(self):
+        User = get_user_model()
+        user, _ = User.objects.get_or_create(username=USERNAME)
+        user.is_staff = True
+        user.is_superuser = True
+        user.set_password(PASSWORD)
+        user.save()
+        return user
+
+    def ensure_locales(self) -> Locale:
+        """Every WAGTAIL_CONTENT_LANGUAGES locale, each syncing from the default one."""
+        source_locale, _ = Locale.objects.get_or_create(
+            language_code=get_supported_content_language_variant(settings.LANGUAGE_CODE)
+        )
+        for language_code, _label in settings.WAGTAIL_CONTENT_LANGUAGES:
+            if language_code == source_locale.language_code:
+                continue
+            locale, _ = Locale.objects.get_or_create(language_code=language_code)
+            LocaleSynchronization.objects.get_or_create(locale=locale, sync_from=source_locale)
+        return source_locale
+
+    def build_home(self, source_locale: Locale) -> Page:
+        """
+        The site's root page, translated into every target locale.
+
+        Home has to exist in every locale before an order lands anything:
+        save_target() cannot write a translated child under an untranslated
+        parent.
+        """
+        root = Page.objects.get(depth=1)
+        home = InfoPageFactory(
+            parent=root,
+            title="Home",
+            slug="home",
+            locale=source_locale,
+            site__hostname=HOSTNAME,
+            site__port=PORT,
+            site__site_name="Smartling dev site",
+        )
+        for translation in self.translations_for([home]):
+            translation.save_target()
+        return home
+
+    # Orders
+
+    def content_page(self, parent: Page, title: str) -> Page:
+        return InfoPageFactory(parent=parent, title=title, body__0__heading__value=f"About {title.lower()}")
+
+    def build_branch_with_children(self, home: Page) -> Page:
+        handbook = self.content_page(home, "Handbook")
+        self.content_page(handbook, "Getting started")
+        style_guide = self.content_page(handbook, "Style guide")
+        self.content_page(style_guide, "Writing for the web")
+        return handbook
+
+    def build_orders(self, *, home: Page, user, project) -> None:
+        # Refused rather than leaving a state missing from the listing: with
+        # one target locale the partially-landed order lands everything it has
+        # and comes out Complete.
+        if len(self.target_locales()) < 2:
+            raise CommandError(
+                "WAGTAIL_CONTENT_LANGUAGES needs at least two target languages for an order to be partially landed"
+            )
+
+        self.open_order(
+            "Pricing refresh",
+            ["Pricing", "Plans and billing"],
+            home=home,
+            user=user,
+            notes="Still being put together: no job exists for it yet.",
+            sent=False,
+        )
+
+        self.send(
+            self.open_order("Autumn campaign", ["Autumn campaign"], home=home, user=user, due_in_days=3),
+            user=user,
+            project=project,
+            status=JobStatus.AWAITING_AUTHORIZATION,
+        )
+
+        self.send(
+            self.open_order(
+                "Support centre",
+                ["Contact us", "Troubleshooting"],
+                home=home,
+                user=user,
+                due_in_days=14,
+            ),
+            user=user,
+            project=project,
+            status=JobStatus.IN_PROGRESS,
+        )
+
+        self.send(
+            self.open_order("Product tour", ["Product tour"], home=home, user=user),
+            user=user,
+            project=project,
+            status=JobStatus.IN_PROGRESS,
+            landed=1,
+        )
+
+        self.send(
+            self.open_order("Careers page", ["Working here"], home=home, user=user),
+            user=user,
+            project=project,
+            status=JobStatus.COMPLETED,
+            landed=None,
+        )
+
+        self.send(
+            self.open_order("Legal review", ["Terms of service"], home=home, user=user),
+            user=user,
+            project=project,
+            status=JobStatus.CANCELLED,
+        )
+
+        self.send(
+            self.open_order(
+                "Press kit",
+                ["Press kit"],
+                home=home,
+                user=user,
+                notes="Posed as a send that never reached Smartling: no job uid, no file uri.",
+            ),
+            user=user,
+            project=project,
+            blocked=True,
+        )
+
+    def open_order(
+        self,
+        name: str,
+        page_titles: list[str],
+        *,
+        home: Page,
+        user,
+        notes: str = "",
+        due_in_days: int | None = None,
+        sent: bool = True,
+    ) -> Order:
+        """An order holding one new page per title, each wanted in every target locale."""
+        due_date = timezone.now() + timedelta(days=due_in_days) if due_in_days is not None else None
+        order = OrderFactory(
+            name=name,
+            created_by=user,
+            notes=notes,
+            due_date=due_date,
+            submitted_at=timezone.now() if sent else None,
+        )
+        order.contributors.add(user)
+        for title in page_titles:
+            page = self.content_page(home, title)
+            order_item = OrderItem.objects.create(
+                order=order,
+                translation_source=self.source_for(page),
+                added_by=user,
+            )
+            order_item.translations.set(self.translations_for([page]))
+        return order
+
+    def send(
+        self,
+        order: Order,
+        *,
+        user,
+        project,
+        status: JobStatus = JobStatus.UNSYNCED,
+        landed: int | None = 0,
+        blocked: bool = False,
+    ) -> Job:
+        """
+        The job the order's pages went to Smartling in.
+
+        `landed=None` imports every translation, an integer imports that many,
+        and `blocked` poses a send that never got there at all.
+        """
+        order_items = list(order.order_items.select_related("translation_source"))
+        sources = [item.translation_source for item in order_items]
+        translations = [translation for item in order_items for translation in item.translations.all()]
+        traits = {"unsynced": True} if blocked else {"synced": True, "status": status}
+        job = JobFactory(
+            source_instance=sources[0].get_source_instance(),
+            order=order,
+            user=user,
+            project=project,
+            name=f"dev-{order.name}",
+            # Copied from the order, as Order.submit() copies them.
+            reference_number=order.reference_number,
+            due_date=order.due_date,
+            files=sources,
+            # Passed rather than left to the factory, which builds one
+            # translation per Locale row instead of per configured language.
+            translations=translations,
+            **traits,
+        )
+        self.record_what_was_sent(job)
+        if blocked:
+            # Blocked through the method a real failure goes through, not by
+            # setting sync_blocked alone: the dashboard panel and the send
+            # history both read last_sync_error and last_sync_error_at. A block
+            # without them shows a failed send that never says why.
+            job.record_sync_failure(
+                SyncJobException("Smartling rejected the file: no translatable strings found"),
+                permanent=True,
+                pushing=True,
+            )
+        self.land(job, count=landed, user=user)
+        return job
+
+    def record_what_was_sent(self, job: Job) -> None:
+        """
+        Leave the job describing its files the way a real send leaves it.
+
+        Order.submit() hashes each file's PO as it uploads it, and leaves
+        translation_source null because the files carry the pages. A job that
+        keeps one shows a single page on the job report where a real one shows
+        none.
+        """
+        for job_file in job.files.select_related("translation_source"):
+            job_file.content_hash = compute_content_hash(job_file.translation_source.export_po())
+            job_file.save(update_fields=["content_hash"])
+
+        job.translation_source = None
+        job.save(update_fields=["translation_source"])
+
+    def land(self, job: Job, *, count: int | None, user) -> None:
+        """Land `count` of the job's translations, leaving a draft page and a task for each."""
+        if count == 0:
+            return
+
+        # By language code, not by pk: two databases that numbered their
+        # locales differently would otherwise land different ones.
+        job_translations = list(
+            job.job_translations.select_related("translation__source", "translation__target_locale").order_by(
+                "translation__target_locale__language_code"
+            )
+        )
+        for job_translation in job_translations[:count]:
+            translation = job_translation.translation
+            # A pose of "landed, not yet approved", not a copy of the import:
+            # import_po never touches the target page at all.
+            # Published here, page_published would close the approver's task
+            # that the signal below opens, leaving its panel always at zero.
+            translation.save_target(user=user, publish=False)
+            job_translation.imported_at = timezone.now()
+            job_translation.save(update_fields=["imported_at"])
+            # Sent rather than building the task directly, so the seeded task is
+            # whatever the handler makes of a landed translation.
+            individual_translation_imported.send(
+                sender=Job,
+                instance=job,
+                translation=translation,
+            )
+
+    # Helpers
+
+    def source_for(self, page: Page) -> TranslationSource:
+        source, _ = TranslationSource.get_or_create_from_instance(page)
+        return source
+
+    def target_locales(self) -> list[Locale]:
+        """
+        The locales this command translates into, read from the setting.
+
+        Not every Locale row: locales survive the wipe, so a developer who added
+        one in the admin would otherwise see different counts on every screen
+        from everyone else.
+        """
+        source_language_code = get_supported_content_language_variant(settings.LANGUAGE_CODE)
+        return [
+            Locale.objects.get(language_code=language_code)
+            for language_code, _label in settings.WAGTAIL_CONTENT_LANGUAGES
+            if language_code != source_language_code
+        ]
+
+    def translations_for(self, pages: list[Page]) -> list[Translation]:
+        """One Translation per page per target locale, which is what an editor asks for."""
+        translations = []
+        for page in pages:
+            source = self.source_for(page)
+            for locale in self.target_locales():
+                translation, _ = Translation.objects.get_or_create(source=source, target_locale=locale)
+                translations.append(translation)
+        return translations
+
+    # Reporting
+
+    def report(self) -> None:
+        if self.verbosity == 0:
+            return
+
+        counts = dict.fromkeys(OrderState.values, 0)
+        for state in Order.annotate_state(Order.objects.all()).values_list("annotated_state", flat=True):
+            counts[state] += 1
+
+        self.stdout.write("")
+        for state in OrderState:
+            self.stdout.write(f"  {counts[state.value]} x {state.label}")
+        self.stdout.write("")
+        self.stdout.write(self.style.SUCCESS(f"Orders:  http://{HOSTNAME}:{PORT}/admin/smartling-jobs/"))
+        self.stdout.write(self.style.SUCCESS(f"Sign in: {USERNAME} / {PASSWORD}"))
+        self.stdout.write("")
+        self.stdout.write('"Handbook" has children and no order: submit it with "include subtree".')
+        self.stdout.write("")
+        self.stdout.write(f"Serve it with: ./testmanage.py runserver {PORT}")
