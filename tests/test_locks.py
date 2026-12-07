@@ -45,7 +45,7 @@ def page_editor_and_locker(regular_user, root_page):
 
 
 def source_page_of(job):
-    return job.translation_source.get_source_instance()
+    return job.files.get().translation_source.get_source_instance()
 
 
 @pytest.fixture()
@@ -182,17 +182,17 @@ def test_a_blocked_job_whose_file_never_landed_does_not_lock_its_page(smartling_
     assert is_in_flight_target(fr_page) is False
 
 
-def test_a_blocked_job_with_no_file_rows_does_not_lock_its_page(smartling_job):
+def test_a_blocked_job_with_no_file_rows_does_not_lock_its_page(smartling_job, source_page_of_smartling_job):
     set_status(smartling_job, JobStatus.UNSYNCED)
     Job.objects.filter(pk=smartling_job.pk).update(sync_blocked=True)
     smartling_job.files.all().delete()
     fr_page = target_page_of(smartling_job.translations.get())
 
-    assert get_in_flight_locales_for_instance(source_page_of(smartling_job)) == []
+    assert get_in_flight_locales_for_instance(source_page_of_smartling_job) == []
     assert is_in_flight_target(fr_page) is False
 
 
-def test_a_blocked_job_keeps_locking_the_page_whose_own_file_landed(smartling_job):
+def test_a_blocked_job_keeps_locking_the_page_whose_own_file_landed(smartling_job, source_page_of_smartling_job):
     set_status(smartling_job, JobStatus.IN_PROGRESS)
     Job.objects.filter(pk=smartling_job.pk).update(sync_blocked=True)
     unsent_page = InfoPageFactory(title="Never uploaded")
@@ -205,7 +205,7 @@ def test_a_blocked_job_keeps_locking_the_page_whose_own_file_landed(smartling_jo
         )
     )
 
-    assert language_codes(get_in_flight_locales_for_instance(source_page_of(smartling_job))) == ["fr"]
+    assert language_codes(get_in_flight_locales_for_instance(source_page_of_smartling_job)) == ["fr"]
     assert get_in_flight_locales_for_instance(unsent_page) == []
 
 
@@ -244,10 +244,10 @@ def test_the_same_locale_in_two_pending_jobs_is_named_once(smartling_job, source
     and callers name those locales to the user, so never "French, French".
     """
     translation = smartling_job.translations.get()
+    source = smartling_job.files.get().translation_source
     now = timezone.now()
     second_job = Job.objects.create(
         project=smartling_job.project,
-        translation_source=smartling_job.translation_source,
         user=superuser,
         name="Second job for the same page",
         status=JobStatus.AWAITING_AUTHORIZATION,
@@ -256,7 +256,7 @@ def test_the_same_locale_in_two_pending_jobs_is_named_once(smartling_job, source
         last_synced_at=now,
         translation_job_uid="second-job-uid",
     )
-    JobFile.objects.create(job=second_job, translation_source=smartling_job.translation_source)
+    JobFile.objects.create(job=second_job, translation_source=source)
     second_job.translations.set([translation])
 
     assert language_codes(get_in_flight_locales_for_instance(source_page_of_smartling_job)) == ["fr"]

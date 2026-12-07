@@ -48,6 +48,7 @@ class OrderItemFactory(factory.django.DjangoModelFactory):
 
     class Meta:  # pyright: ignore[reportIncompatibleVariableOverride]
         model = wls_models.OrderItem
+        django_get_or_create = ("order", "translation_source")
 
     order = factory.SubFactory(OrderFactory)
     added_by = factory.SubFactory(UserFactory)
@@ -85,14 +86,22 @@ class JobFactory(factory.django.DjangoModelFactory):
 
     user = factory.SubFactory(UserFactory)
     order = factory.SubFactory(OrderFactory, created_by=factory.SelfAttribute("..user"))
-    translation_source = factory.SubFactory(
-        TranslationSourceFactory,
-        source_instance=factory.SelfAttribute("..source_instance"),
-    )
 
     name = factory.Sequence(lambda n: f"Job {n}")
     description = factory.SelfAttribute("name")
     due_date = None
+
+    # Declared before `files`, which reads the order's items: a page reaches a
+    # job by being ordered first, as it does when an editor submits an order.
+    ordered_page = factory.RelatedFactory(
+        OrderItemFactory,
+        order=factory.SelfAttribute("..order"),
+        added_by=factory.SelfAttribute("..user"),
+        translation_source=factory.SubFactory(
+            TranslationSourceFactory,
+            source_instance=factory.SelfAttribute("...source_instance"),
+        ),
+    )
 
     # Declared before `translations`, which reads obj.files: factory_boy runs
     # post-generation hooks in declaration order, and the wrong order creates
@@ -106,8 +115,10 @@ class JobFactory(factory.django.DjangoModelFactory):
         pushed = kwargs.pop("pushed", bool(obj.translation_job_uid))
 
         # `extracted is not None` for the same reason as the hook below:
-        # files=[] means "no files", not "the default one".
-        sources = extracted if extracted is not None else [obj.translation_source]
+        # files=[] means "no files", not "the ordered ones".
+        sources = (
+            extracted if extracted is not None else [item.translation_source for item in obj.order.order_items.all()]
+        )
         for translation_source in sources:
             wls_models.JobFile.objects.create(
                 job=obj,
