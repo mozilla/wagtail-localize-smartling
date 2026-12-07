@@ -363,7 +363,7 @@ def _upload_pending_files(job: "Job", pending_files: list["JobFile"]) -> None:
                     _check_the_batch_is_still_moving(job, batch)
                 return
             if batch["status"] != BATCH_COMPLETED:
-                _upload_files_to_batch(job, pending_files, batch_uid=job.batch_uid)
+                _upload_files_to_batch(pending_files, batch_uid=job.batch_uid)
                 return
             # If we have reached this point, the batch is completed, so it
             # takes no more files. We reset the batch uid, so another batch
@@ -375,7 +375,7 @@ def _upload_pending_files(job: "Job", pending_files: list["JobFile"]) -> None:
     # batch can not be finished, and it holds file URIs that no other batch
     # of this job can take.
     _record_batch_uid(job, batch_uid)
-    _upload_files_to_batch(job, pending_files, batch_uid=batch_uid)
+    _upload_files_to_batch(pending_files, batch_uid=batch_uid)
 
 
 def _reconcile_pending_files_with_batch(
@@ -396,7 +396,7 @@ def _reconcile_pending_files_with_batch(
 
         if status in BATCH_ITEM_STATUSES_THAT_LANDED:
             # It reached Smartling and our record of that was lost.
-            _record_file_uri(job, job_file, file_uri)
+            _record_file_uri(job_file, file_uri)
         elif batch["status"] == BATCH_COMPLETED:
             # Nothing a finished batch holds will progress any further, so
             # whatever it did not deliver needs a batch of its own.
@@ -432,10 +432,10 @@ def _check_the_batch_is_still_moving(job: "Job", batch: GetBatchStatusResponseDa
         raise BatchStalled(f"Batch {job.batch_uid} last changed at {updated_date.isoformat()} and still holds files")
 
 
-def _upload_files_to_batch(job: "Job", job_files: list["JobFile"], *, batch_uid: str) -> None:
+def _upload_files_to_batch(job_files: list["JobFile"], *, batch_uid: str) -> None:
     for job_file in job_files:
         file_uri = client.upload_file_to_job_batch(job_file=job_file, batch_uid=batch_uid)
-        _record_file_uri(job, job_file, file_uri)
+        _record_file_uri(job_file, file_uri)
 
 
 def _record_batch_uid(job: "Job", batch_uid: str) -> None:
@@ -443,20 +443,9 @@ def _record_batch_uid(job: "Job", batch_uid: str) -> None:
     job.save(update_fields=["batch_uid"])
 
 
-def _record_file_uri(job: "Job", job_file: "JobFile", file_uri: str) -> None:
-    """
-    Mark the file as Smartling's, on the file and on the job together.
-
-    The file's copy is what marks it uploaded. The job's copy is the deprecated
-    single-file field, which takes the URI of the first file to land and goes
-    when the field does.
-    """
-    with transaction.atomic():
-        job_file.file_uri = file_uri
-        job_file.save(update_fields=["file_uri"])
-        if not job.file_uri:
-            job.file_uri = file_uri
-            job.save(update_fields=["file_uri"])
+def _record_file_uri(job_file: "JobFile", file_uri: str) -> None:
+    job_file.file_uri = file_uri
+    job_file.save(update_fields=["file_uri"])
 
 
 def _sync(job: "Job") -> None:

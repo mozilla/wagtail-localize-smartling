@@ -322,7 +322,7 @@ def test_each_live_row_in_a_page_listing_costs_one_lock_query(client, root_page,
 
 def test_no_outstanding_job_means_no_lock(root_page, locales):
     page = InfoPageFactory(parent=root_page, title="Never translated")
-    assert not Job.objects.filter(translation_source__object_id=page.translation_key).exists()
+    assert not Job.objects.filter(files__translation_source__object_id=page.translation_key).exists()
     assert page.get_lock() is None
 
 
