@@ -90,7 +90,7 @@ def get_pending_translation_states(instances):
         {instance.translation_key for instance in instances},
         {instance.locale_id for instance in instances},
     ):
-        rows_by_key[row.translation.source.object_id].append(row)
+        rows_by_key[row.translation.source.object_id].append(row)  # pyright: ignore[reportAttributeAccessIssue]
 
     return {
         instance.pk: _get_translation_state_from_rows(rows_by_key.get(instance.translation_key, ()), instance.locale_id)

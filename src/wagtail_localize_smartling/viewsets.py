@@ -36,9 +36,10 @@ logger = logging.getLogger(__name__)
 
 def get_users_for_filter(user):
     User = get_user_model()
-    # USERNAME_FIELD is a str at runtime, but django-stubs models get_user_model()'s
-    # return as a placeholder whose __getattr__ only knows "objects".
-    username_field = cast(str, User.USERNAME_FIELD)  # pyright: ignore[reportArgumentType]
+    # USERNAME_FIELD is a str at runtime, but django-stubs types get_user_model()
+    # as returning AbstractBaseUser, which leaves the attribute to its subclasses.
+    # Which rule that trips depends on the django-stubs version, so both are listed.
+    username_field = cast(str, User.USERNAME_FIELD)  # pyright: ignore[reportArgumentType, reportAttributeAccessIssue]
 
     return User.objects.filter(pk__in=Order.objects.values_list("created_by", flat=True)).order_by(username_field)
 
@@ -233,7 +234,9 @@ class OrderEditView(generic.EditView):
         messages.success(self.request, _("Order '%(name)s' was sent to Smartling.") % {"name": self.object.name})
         self._report_dropped_pages(self.object.dropped_order_items)
 
-        return redirect(self.get_inspect_url())  # pyright: ignore[reportArgumentType]
+        # get_inspect_url() is typed as returning str | None, which redirect()
+        # rejects. Which rule that trips depends on the django-stubs version.
+        return redirect(self.get_inspect_url())  # pyright: ignore[reportArgumentType, reportCallIssue]
 
     def _report_dropped_pages(self, dropped_order_items):
         """Name the pages the send left behind."""
