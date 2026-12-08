@@ -223,10 +223,10 @@ def test_reversing_the_backfill_keeps_what_it_created(migrator, django_db_serial
 
 
 @pytest.mark.django_db
-def test_a_job_from_before_orders_keeps_its_order_and_file_when_the_fields_removed(
+def test_a_job_from_before_orders_keeps_its_order_and_file_when_the_fields_are_removed(
     migrator, django_db_serialized_rollback
 ):
-    """A Job before the Order model existed correctly has data set on Job and JobFile."""
+    """The backfill's Order and JobFile outlive the Job fields they were copied from."""
     old_state = migrator.apply_initial_migration(PRE_ORDERS_MIGRATION)
     job = _build_pre_orders_job(old_state)
 
@@ -236,6 +236,7 @@ def test_a_job_from_before_orders_keeps_its_order_and_file_when_the_fields_remov
     migrated = Job.objects.get(pk=job.pk)
     assert migrated.order is not None
     assert migrated.files.get().file_uri == "job_1_ts_1.po"
+    assert migrated.files.get().content_hash == "abc"
     job_fields = {field.name for field in Job._meta.get_fields()}
     assert not job_fields & {"translation_source", "file_uri", "content_hash"}
 

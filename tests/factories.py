@@ -91,8 +91,7 @@ class JobFactory(factory.django.DjangoModelFactory):
     description = factory.SelfAttribute("name")
     due_date = None
 
-    # Declared before `files`, which reads the order's items: a page reaches a
-    # job by being ordered first, as it does when an editor submits an order.
+    # Declared before `files`: that hook reads obj.order.order_items, which this fills.
     ordered_page = factory.RelatedFactory(
         OrderItemFactory,
         order=factory.SelfAttribute("..order"),

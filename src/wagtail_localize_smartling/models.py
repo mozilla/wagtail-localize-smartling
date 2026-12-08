@@ -1208,12 +1208,8 @@ class JobFile(models.Model):
         on_delete=models.CASCADE,
         related_name="smartling_job_files",
     )
-    # Stored at upload time, because the job data this package polls carries no
-    # file URIs.
-    #
-    # Refs:
-    #   https://api-reference.smartling.com/#tag/Jobs/operation/getJobDetails
-    #   https://api-reference.smartling.com/#tag/Jobs/operation/getJobFilesList
+    # Empty until Smartling accepts the upload. This field determines whether
+    # the sweep sends the file or not.
     file_uri = models.CharField(max_length=255, blank=True, editable=False)
     content_hash = models.CharField(max_length=64, blank=True)
 
