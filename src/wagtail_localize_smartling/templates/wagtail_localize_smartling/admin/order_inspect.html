@@ -18,7 +18,7 @@
         </p>
         {% if first_send %}
             <p class="order-screen__meta">
-                {% blocktranslate with sender=first_send.job.user sent_at=object.submitted_at|date:"DATETIME_FORMAT" trimmed %}
+                {% blocktranslate with sender=first_send.job.user sent_at=first_send.job.created_at|date:"DATETIME_FORMAT" trimmed %}
                     Sent by {{ sender }} on {{ sent_at }}
                 {% endblocktranslate %}
             </p>
@@ -86,13 +86,7 @@
                                     </span>
                                 {% endif %}
                             </td>
-                            <td>
-                                {% if row.job.first_synced_at %}
-                                    {{ row.job.first_synced_at|date:"DATETIME_FORMAT" }}
-                                {% else %}
-                                    &mdash;
-                                {% endif %}
-                            </td>
+                            <td>{{ row.job.created_at|date:"DATETIME_FORMAT" }}</td>
                             <td>
                                 {% if row.job.last_synced_at %}
                                     {{ row.job.last_synced_at|date:"DATETIME_FORMAT" }}

@@ -1,7 +1,10 @@
+from datetime import timedelta
+
 import pytest
 
 from bs4 import BeautifulSoup
 from django.db import connection
+from django.template.defaultfilters import date as date_filter
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
@@ -11,7 +14,7 @@ from wagtail_localize.models import Translation, TranslationSource
 from wagtail_localize_smartling import models as wls_models
 from wagtail_localize_smartling.api.types import JobStatus
 
-from testapp.factories import InfoPageFactory
+from testapp.factories import InfoPageFactory, UserFactory
 from tests.factories import JobFactory, OrderFactory
 
 
@@ -175,6 +178,36 @@ def test_a_send_blocked_with_its_files_still_unsent_reports_the_failure(client, 
     assert "Submission failed" in send
     assert "file rejected by Smartling" in send
     assert "gave up" in send
+
+
+def test_a_send_that_never_reached_smartling_still_says_when_it_was_sent(client, superuser, root_page):
+    page = InfoPageFactory(parent=root_page, title="Firefox release notes")
+    order, job = submitted_order_with_one_page(page, superuser, synced=False, unsynced=True)
+    job.record_sync_failure(ValueError("duplicate job name"), permanent=True, pushing=True)
+    job.refresh_from_db()
+    client.force_login(superuser)
+
+    content = client.get(inspect_url(order)).content.decode()
+
+    # Send is a <th scope="row">, so the tds are Status, Sent, Last checked, Actions.
+    cells = BeautifulSoup(content, "html.parser").select(".order-history__table tbody td")
+    assert " ".join(cells[1].get_text().split()) == date_filter(job.created_at, "DATETIME_FORMAT")
+
+
+def test_the_header_names_the_sender_and_the_time_of_one_send(client, superuser, root_page):
+    page = InfoPageFactory(parent=root_page, title="Firefox release notes")
+    order, first_job = submitted_order_with_one_page(page, superuser, status=JobStatus.CANCELLED)
+    wls_models.Order.objects.filter(pk=order.pk).update(submitted_at=timezone.now() - timedelta(days=1))
+    resender = UserFactory()
+    resend = JobFactory(source_instance=page, order=order, user=resender, synced=True)
+    first_job.delete()
+    client.force_login(superuser)
+
+    content = client.get(inspect_url(order)).content.decode()
+
+    header = text_of(content, ".order-screen__meta")
+    assert str(resender) in header
+    assert date_filter(resend.created_at, "DATETIME_FORMAT") in header
 
 
 def test_the_landed_count_is_shown(client, superuser, root_page):

@@ -668,6 +668,7 @@ class Job(SyncedModel):
         null=True,
         blank=True,
     )
+    created_at = models.DateTimeField(auto_now_add=True)
     # Set while a worker is pushing this job to Smartling, so a second worker
     # can tell a job waiting to be pushed from one already in flight.
     sync_started_at = models.DateTimeField(null=True, editable=False)
