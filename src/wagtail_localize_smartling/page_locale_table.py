@@ -156,7 +156,10 @@ def _get_column_locales(items: "list[OrderItem]", sent_locale_ids: set[int]) -> 
     order has already sent, whether or not the project still translates into
     it, because what is on its way back has to be somewhere on the screen.
     """
-    source_locale_ids = {item.translation_source.locale_id for item in items} or {Locale.get_default().pk}
+    source_locale_ids = {
+        item.translation_source.locale_id  # pyright: ignore[reportAttributeAccessIssue]
+        for item in items
+    } or {Locale.get_default().pk}
     # Only a locale every page is written in loses its column. Where the pages
     # disagree, each row needs the others' columns to show its own gaps.
     queryset = Locale.objects.exclude(pk__in=source_locale_ids if len(source_locale_ids) == 1 else [])
@@ -186,10 +189,10 @@ def _get_source_instances(items: "list[OrderItem]") -> dict[tuple[int, int, str]
     for item in items:
         source = item.translation_source
         group = groups.setdefault(
-            (source.specific_content_type_id, source.locale_id),
+            (source.specific_content_type_id, source.locale_id),  # pyright: ignore[reportAttributeAccessIssue]
             {"model": source.specific_content_type.model_class(), "object_ids": []},
         )
-        group["object_ids"].append(source.object_id)
+        group["object_ids"].append(source.object_id)  # pyright: ignore[reportAttributeAccessIssue]
 
     instances = {}
     for (content_type_id, locale_id), group in groups.items():
@@ -229,12 +232,13 @@ def _get_sent_page_locale_states(order: "Order") -> dict[tuple[int, int], CellSt
     )
     for job_translation in job_translations:
         translation = job_translation.translation
-        key = (translation.source_id, translation.target_locale_id)
+        source_id = translation.source_id  # pyright: ignore[reportAttributeAccessIssue]
+        key = (source_id, translation.target_locale_id)  # pyright: ignore[reportAttributeAccessIssue]
         if job_translation.imported_at is not None:
             states[key] = CellState.LANDED
         else:
             job = job_translation.job
-            page_reached_smartling = (job.pk, translation.source_id) in pages_that_reached_smartling
+            page_reached_smartling = (job.pk, source_id) in pages_that_reached_smartling
             # Translations are imported as a job's status leaves the pending
             # ones, so a job already past them delivers nothing further.
             nothing_will_arrive = job.status not in UNSYNCED_OR_PENDING_STATUSES or (

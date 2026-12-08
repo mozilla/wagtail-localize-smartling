@@ -4,6 +4,12 @@ from django.conf import settings
 from django.db import migrations, models
 
 
+# Wagtail 8.0 made Page swappable, and only then does its swapper call put
+# WAGTAIL_PAGE_MODEL on settings. Wagtail 7.x, still in the supported range,
+# leaves it unset, so reading it directly breaks every test under 7.x.
+PAGE_MODEL = getattr(settings, "WAGTAIL_PAGE_MODEL", "wagtailcore.Page")
+
+
 class Migration(migrations.Migration):
     dependencies = [
         ("testapp", "0003_infosnippet"),
@@ -25,7 +31,7 @@ class Migration(migrations.Migration):
                         parent_link=True,
                         primary_key=True,
                         serialize=False,
-                        to=settings.WAGTAIL_PAGE_MODEL,
+                        to=PAGE_MODEL,
                     ),
                 ),
             ],
