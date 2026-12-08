@@ -99,7 +99,11 @@ def _read_as_a_template_would(table: CoverageTable) -> None:
 
 def _get_orders_in_every_state(page, user) -> list:
     """One Order per case."""
-    cases = [(OrderState.NOT_SENT, OrderFactory(submitted_at=None, created_by=user))]
+    cases = [
+        (OrderState.NOT_SENT, OrderFactory(submitted_at=None, created_by=user)),
+        # Sent and jobless: the factory sets submitted_at and makes no job.
+        (OrderState.RECORD_LOST, OrderFactory(created_by=user)),
+    ]
 
     for state, status, blocked, sent_pairs, landed_pairs in [
         (OrderState.FAILED, JobStatus.UNSYNCED, True, 2, 0),
@@ -149,6 +153,22 @@ def test_a_draft_order_shows_what_will_be_sent(root_page, superuser):
     assert table.rows[0].source_instance == root_page
     assert table.rows[0].cells[french.pk] == CellState.WILL_BE_SENT
     assert table.rows[0].cells[german.pk] == CellState.NOT_REQUESTED
+
+
+@pytest.mark.django_db
+def test_a_sent_order_whose_jobs_are_gone_promises_nothing(smartling_project, root_page, superuser):
+    """
+    A sent order can lose every job: Job.user cascades, so deleting the account
+    that sent the order takes its jobs with it.
+    """
+    order, job, source = _submitted_order_with_one_page(root_page, superuser)
+    job.delete()
+
+    table = build_coverage_table(order)
+
+    assert set(table.rows[0].cells.values()) == {CellState.NOT_REQUESTED}
+    assert table.page_locale_pair_count == 0
+    assert table.landed_count == 0
 
 
 @pytest.mark.django_db
@@ -375,6 +395,15 @@ def test_an_order_that_landed_everywhere_is_complete_whatever_became_of_its_job(
 
     assert order.state == OrderState.COMPLETE
     assert _get_annotated_state(order) == OrderState.COMPLETE.value
+
+
+@pytest.mark.django_db
+def test_a_sent_order_whose_jobs_are_gone_says_its_record_is_lost(smartling_project, root_page, superuser):
+    order, job, source = _submitted_order_with_one_page(root_page, superuser)
+    job.delete()
+
+    assert order.state == OrderState.RECORD_LOST
+    assert _get_annotated_state(order) == OrderState.RECORD_LOST.value
 
 
 @pytest.mark.django_db
