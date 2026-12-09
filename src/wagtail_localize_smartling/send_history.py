@@ -23,7 +23,7 @@ class SendRow:
     job: "Job"
     file_count: int
     locale_count: int
-    can_be_resubmitted: bool
+    is_latest_send: bool
 
     @property
     def push_is_blocked(self) -> bool:
@@ -58,6 +58,13 @@ class SendRow:
         return format_smartling_job_url(self.job)
 
     @property
+    def can_be_resubmitted(self) -> bool:
+        """Whether this send's translations can still arrive under a new job."""
+        # Only the newest send: an earlier one's locales are either already
+        # landed, or with Smartling under the send that replaced it.
+        return self.is_latest_send and self.job.status in UNTRANSLATED_STATUSES
+
+    @property
     def resubmit_url(self) -> str:
         if not self.can_be_resubmitted:
             return ""
@@ -86,9 +93,7 @@ def build_send_history(order: "Order") -> list[SendRow]:
             job=job,
             file_count=job.file_count,  # pyright: ignore[reportAttributeAccessIssue]
             locale_count=job.locale_count,  # pyright: ignore[reportAttributeAccessIssue]
-            # Only the newest send, because an earlier one's locales are either
-            # already landed or with Smartling under the send that replaced it,
-            can_be_resubmitted=job is jobs[-1] and job.status in UNTRANSLATED_STATUSES,
+            is_latest_send=job is jobs[-1],
         )
         for job in jobs
     ]
