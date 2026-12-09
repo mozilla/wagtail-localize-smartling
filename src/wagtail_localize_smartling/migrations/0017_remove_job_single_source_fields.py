@@ -5,7 +5,7 @@ from django.db import migrations
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("wagtail_localize_smartling", "0015_job_batch_uid"),
+        ("wagtail_localize_smartling", "0016_job_batch_uid"),
     ]
 
     operations = [
