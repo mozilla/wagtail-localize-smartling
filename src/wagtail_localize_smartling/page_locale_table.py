@@ -10,6 +10,7 @@ import enum
 
 from typing import TYPE_CHECKING, Any
 
+from django.db.models import Q
 from django.urls import reverse
 from django.utils.functional import Promise
 from django.utils.translation import gettext_lazy as _
@@ -100,24 +101,24 @@ class CoverageTable:
 
 
 def build_coverage_table(order: "Order") -> CoverageTable:
-    latest_job = order.get_latest_job()
     items = order.order_items.select_related(
         "added_by",
         "translation_source",
         "translation_source__specific_content_type",
         "translation_source__locale",
     )
-    if latest_job is None:
+    if order.is_draft:
         # Only a draft reads these, and a large order holds one row per page
         # and locale.
         items = items.prefetch_related("translations")
 
     items = list(items)
-    locales = _get_column_locales(items)
     source_instances = _get_source_instances(items)
     page_locale_states = (
-        _get_ordered_page_locale_states(items) if latest_job is None else _get_sent_page_locale_states(order)
+        _get_ordered_page_locale_states(items) if order.is_draft else _get_sent_page_locale_states(order)
     )
+    sent_locale_ids = set() if order.is_draft else {locale_id for _, locale_id in page_locale_states}
+    locales = _get_column_locales(items, sent_locale_ids)
 
     rows = []
     for item in items:
@@ -143,19 +144,24 @@ def build_coverage_table(order: "Order") -> CoverageTable:
     )
 
 
-def _get_column_locales(items: "list[OrderItem]") -> list[Locale]:
+def _get_column_locales(items: "list[OrderItem]", sent_locale_ids: set[int]) -> list[Locale]:
     """
     Every locale the project translates into, not only the ordered ones.
 
-    A locale nobody ticked has to keep its column: the empty cells under it are
-    the only warning that a page was left out of it.
+    An unordered locale keeps its column, because the empty cells under it are
+    the only sign that a page was left out of that locale.
+
+    A locale this order already sent keeps its column even when EXCLUDE_LOCALES
+    now drops it, because those translations are still on their way back.
     """
     source_locale_ids = {item.translation_source.locale_id for item in items} or {Locale.get_default().pk}
     # Only a locale every page is written in loses its column. Where the pages
     # disagree, each row needs the others' columns to show its own gaps.
     queryset = Locale.objects.exclude(pk__in=source_locale_ids if len(source_locale_ids) == 1 else [])
     if smartling_settings.EXCLUDE_LOCALES:
-        queryset = queryset.exclude(language_code__in=smartling_settings.EXCLUDE_LOCALES)
+        queryset = queryset.exclude(
+            Q(language_code__in=smartling_settings.EXCLUDE_LOCALES) & ~Q(pk__in=sent_locale_ids)
+        )
     return list(queryset)
 
 

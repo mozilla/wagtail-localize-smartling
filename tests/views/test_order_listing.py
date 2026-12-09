@@ -86,6 +86,16 @@ def test_the_listing_shows_a_draft_a_sent_and_a_resent_order(client, superuser, 
     assert listing_row_for(content, "Resent order")["Status"] == "In translation"
 
 
+def test_the_listing_says_when_a_sent_order_has_lost_its_jobs(client, superuser, root_page):
+    lost = OrderFactory(name="Lost order", created_by=superuser)
+    JobFactory(source_instance=root_page, order=lost, synced=True, status=JobStatus.IN_PROGRESS)
+    lost.jobs.all().delete()
+
+    content = get_listing(client, superuser)
+
+    assert listing_row_for(content, "Lost order")["Status"] == "Sent, record lost"
+
+
 def test_the_listing_links_a_draft_to_edit_and_a_sent_order_to_inspect(client, superuser, root_page):
     draft = OrderFactory(submitted_at=None, created_by=superuser)
     sent = OrderFactory(created_by=superuser)
