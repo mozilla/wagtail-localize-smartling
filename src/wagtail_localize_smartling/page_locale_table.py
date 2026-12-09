@@ -101,14 +101,13 @@ class CoverageTable:
 
 
 def build_coverage_table(order: "Order") -> CoverageTable:
-    latest_job = order.get_latest_job()
     items = order.order_items.select_related(
         "added_by",
         "translation_source",
         "translation_source__specific_content_type",
         "translation_source__locale",
     )
-    if latest_job is None:
+    if order.is_draft:
         # Only a draft reads these, and a large order holds one row per page
         # and locale.
         items = items.prefetch_related("translations")
@@ -116,11 +115,9 @@ def build_coverage_table(order: "Order") -> CoverageTable:
     items = list(items)
     source_instances = _get_source_instances(items)
     page_locale_states = (
-        _get_ordered_page_locale_states(items) if latest_job is None else _get_sent_page_locale_states(order)
+        _get_ordered_page_locale_states(items) if order.is_draft else _get_sent_page_locale_states(order)
     )
-    # A draft's ticked locales are not among these: submit() drops an excluded
-    # locale, so promising to send one would be a lie the screen tells.
-    sent_locale_ids = {locale_id for _, locale_id in page_locale_states} if latest_job is not None else set()
+    sent_locale_ids = set() if order.is_draft else {locale_id for _, locale_id in page_locale_states}
     locales = _get_column_locales(items, sent_locale_ids)
 
     rows = []
@@ -151,10 +148,11 @@ def _get_column_locales(items: "list[OrderItem]", sent_locale_ids: set[int]) -> 
     """
     Every locale the project translates into, not only the ordered ones.
 
-    A locale nobody ticked has to keep its column: the empty cells under it are
-    the only warning that a page was left out of it. So does a locale this
-    order has already sent, whether or not the project still translates into
-    it, because what is on its way back has to be somewhere on the screen.
+    An unordered locale keeps its column, because the empty cells under it are
+    the only sign that a page was left out of that locale.
+
+    A locale this order already sent keeps its column even when EXCLUDE_LOCALES
+    now drops it, because those translations are still on their way back.
     """
     source_locale_ids = {
         item.translation_source.locale_id  # pyright: ignore[reportAttributeAccessIssue]

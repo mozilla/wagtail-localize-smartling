@@ -105,6 +105,7 @@ def open_one_order_per_state(superuser, root_page) -> list[wls_models.Order]:
 
     orders = [
         OrderFactory(name=str(states.NOT_SENT.label), submitted_at=None, created_by=superuser),
+        OrderFactory(name=str(states.RECORD_LOST.label), created_by=superuser),
         open_order(states.FAILED, unsynced=True, sync_blocked=True),
         open_order(states.AWAITING_AUTHORIZATION, synced=True, status=JobStatus.AWAITING_AUTHORIZATION),
         open_order(states.IN_TRANSLATION, synced=True, status=JobStatus.IN_PROGRESS),
@@ -133,6 +134,16 @@ def test_the_listing_shows_a_draft_a_sent_and_a_resent_order(client, superuser, 
     # The resend decides the row, so the cancelled job it recovered from is not
     # what the listing reports.
     assert listing_row_for(content, "Resent order")["Status"] == "In translation"
+
+
+def test_the_listing_says_when_a_sent_order_has_lost_its_jobs(client, superuser, root_page):
+    lost = OrderFactory(name="Lost order", created_by=superuser)
+    JobFactory(source_instance=root_page, order=lost, synced=True, status=JobStatus.IN_PROGRESS)
+    lost.jobs.all().delete()
+
+    content = get_listing(client, superuser)
+
+    assert listing_row_for(content, "Lost order")["Status"] == "Sent, record lost"
 
 
 def test_the_listing_links_a_draft_to_edit_and_a_sent_order_to_inspect(client, superuser, root_page):
