@@ -210,6 +210,7 @@ class ProjectTargetLocale(models.Model):
 
 class OrderState(models.TextChoices):
     NOT_SENT = "not_sent", _("Not sent to Smartling")
+    RECORD_LOST = "record_lost", _("Sent, record lost")
     FAILED = "failed", _("Submission failed")
     AWAITING_AUTHORIZATION = "awaiting", _("Awaiting authorization")
     IN_TRANSLATION = "in_translation", _("In translation")
@@ -232,7 +233,7 @@ def get_order_state_case() -> Case:
     # (in this example, 'Cancelled', so the user isn't left waiting on the order).
     return Case(
         When(submitted_at__isnull=True, then=Value(OrderState.NOT_SENT)),
-        When(latest_job_status__isnull=True, then=Value(OrderState.NOT_SENT)),
+        When(latest_job_status__isnull=True, then=Value(OrderState.RECORD_LOST)),
         When(
             Q(total_page_locale_pairs__gt=0) & Q(landed_page_locale_pairs=F("total_page_locale_pairs")),
             then=Value(OrderState.COMPLETE),
@@ -681,6 +682,7 @@ class Job(SyncedModel):
         null=True,
         blank=True,
     )
+    created_at = models.DateTimeField(auto_now_add=True)
     # Set while a worker is pushing this job to Smartling, so a second worker
     # can tell a job waiting to be pushed from one already in flight.
     sync_started_at = models.DateTimeField(null=True, editable=False)
