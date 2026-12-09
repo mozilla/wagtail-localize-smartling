@@ -26,7 +26,6 @@ if TYPE_CHECKING:
 @dataclasses.dataclass
 class SendRow:
     job: "Job"
-    send_number: int
     file_count: int
     locale_count: int
     can_be_resubmitted: bool
@@ -90,14 +89,13 @@ def build_send_history(order: "Order") -> list[SendRow]:
     rows = [
         SendRow(
             job=job,
-            send_number=send_number,
             file_count=job.file_count,  # pyright: ignore[reportAttributeAccessIssue]
             locale_count=job.locale_count,  # pyright: ignore[reportAttributeAccessIssue]
             # Only the newest send, because an earlier one's locales are either
             # already landed or with Smartling under the send that replaced it,
-            can_be_resubmitted=send_number == len(jobs) and job.status in UNTRANSLATED_STATUSES,
+            can_be_resubmitted=job is jobs[-1] and job.status in UNTRANSLATED_STATUSES,
         )
-        for send_number, job in enumerate(jobs, start=1)
+        for job in jobs
     ]
     rows.reverse()
     return rows

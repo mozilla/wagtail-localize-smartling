@@ -44,6 +44,16 @@ def text_of(content: str, selector: str) -> str:
     return " ".join(element.get_text().split())
 
 
+def send_headings(content: str) -> list[str]:
+    """Each send's row heading, newest first, as the screen reads it."""
+    headings = [
+        " ".join(heading.get_text().split())
+        for heading in BeautifulSoup(content, "html.parser").select(".order-history__table tbody th[scope=row]")
+    ]
+    assert headings, "No send history on the page"
+    return headings
+
+
 def ordered_translations(source):
     return [
         Translation.objects.get_or_create(source=source, target_locale=locale)[0]
@@ -124,14 +134,36 @@ def test_the_screen_links_every_page_the_order_carries(client, superuser, root_p
 
 def test_the_send_history_lists_every_send_newest_first(client, superuser, root_page):
     page = InfoPageFactory(parent=root_page, title="Firefox release notes")
-    order, _ = submitted_order_with_one_page(page, superuser, status=JobStatus.CANCELLED)
-    JobFactory(source_instance=page, order=order, user=superuser, synced=True, status=JobStatus.IN_PROGRESS)
+    order, first_job = submitted_order_with_one_page(page, superuser, status=JobStatus.CANCELLED)
+    resend = JobFactory(source_instance=page, order=order, user=superuser, synced=True, status=JobStatus.IN_PROGRESS)
+    # Backdate one send, or the two headings read alike: both are made in the
+    # same minute, which DATETIME_FORMAT cannot tell apart.
+    wls_models.Job.objects.filter(pk=first_job.pk).update(created_at=timezone.now() - timedelta(days=2))
+    first_job.refresh_from_db()
     client.force_login(superuser)
 
     content = client.get(inspect_url(order)).content.decode()
 
-    assert content.index("Send 2") < content.index("Send 1")
+    newest, oldest = send_headings(content)
+    assert newest.startswith(date_filter(resend.created_at, "DATETIME_FORMAT"))
+    assert oldest.startswith(date_filter(first_job.created_at, "DATETIME_FORMAT"))
     assert content.count("View job in Smartling") == 2
+
+
+def test_deleting_a_send_leaves_other_sends_unchanged(client, superuser, root_page):
+    page = InfoPageFactory(parent=root_page, title="Firefox release notes")
+    order, first_job = submitted_order_with_one_page(page, superuser, status=JobStatus.CANCELLED)
+    JobFactory(source_instance=page, order=order, user=superuser, synced=True, status=JobStatus.IN_PROGRESS)
+    # Backdate the send about to be deleted, so the heading that survives
+    # cannot be its time read back.
+    wls_models.Job.objects.filter(pk=first_job.pk).update(created_at=timezone.now() - timedelta(days=2))
+    client.force_login(superuser)
+    resend_heading = send_headings(client.get(inspect_url(order)).content.decode())[0]
+
+    first_job.delete()
+
+    resend_heading_after_delete = send_headings(client.get(inspect_url(order)).content.decode())[0]
+    assert resend_heading_after_delete == resend_heading
 
 
 def test_the_latest_send_does_not_offer_resubmit_if_nothing_can_arrive(client, superuser, root_page):
@@ -189,9 +221,7 @@ def test_a_send_that_never_reached_smartling_still_says_when_it_was_sent(client,
 
     content = client.get(inspect_url(order)).content.decode()
 
-    # Send is a <th scope="row">, so the tds are Status, Sent, Last checked, Actions.
-    cells = BeautifulSoup(content, "html.parser").select(".order-history__table tbody td")
-    assert " ".join(cells[1].get_text().split()) == date_filter(job.created_at, "DATETIME_FORMAT")
+    assert send_headings(content)[0].startswith(date_filter(job.created_at, "DATETIME_FORMAT"))
 
 
 def test_the_header_names_the_sender_and_the_time_of_one_send(client, superuser, root_page):
@@ -208,6 +238,27 @@ def test_the_header_names_the_sender_and_the_time_of_one_send(client, superuser,
     header = text_of(content, ".order-screen__meta")
     assert str(resender) in header
     assert date_filter(resend.created_at, "DATETIME_FORMAT") in header
+
+
+def test_status_column_says_when_smartling_was_last_asked(client, superuser, root_page):
+    page = InfoPageFactory(parent=root_page, title="Firefox release notes")
+    order, job = submitted_order_with_one_page(page, superuser)
+    client.force_login(superuser)
+
+    content = client.get(inspect_url(order)).content.decode()
+
+    status = text_of(content, ".order-history__table tbody td")
+    assert f"last checked {date_filter(job.last_synced_at, 'DATETIME_FORMAT')}" in status
+
+
+def test_a_send_smartling_never_saw_says_nothing_about_being_checked(client, superuser, root_page):
+    page = InfoPageFactory(parent=root_page, title="Firefox release notes")
+    order, _ = submitted_order_with_one_page(page, superuser, synced=False, unsynced=True)
+    client.force_login(superuser)
+
+    content = client.get(inspect_url(order)).content.decode()
+
+    assert "last checked" not in text_of(content, ".order-history__table tbody td")
 
 
 def test_the_landed_count_is_shown(client, superuser, root_page):

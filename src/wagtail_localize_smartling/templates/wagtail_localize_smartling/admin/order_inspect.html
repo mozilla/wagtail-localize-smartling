@@ -45,10 +45,8 @@
             <table class="listing order-history__table">
                 <thead>
                     <tr>
-                        <th scope="col">{% trans "Send" %}</th>
-                        <th scope="col">{% trans "Status" %}</th>
                         <th scope="col">{% trans "Sent" %}</th>
-                        <th scope="col">{% trans "Last checked" %}</th>
+                        <th scope="col">{% trans "Status" %}</th>
                         <th scope="col"><span class="w-sr-only">{% trans "Actions" %}</span></th>
                     </tr>
                 </thead>
@@ -56,7 +54,7 @@
                     {% for row in send_history %}
                         <tr>
                             <th scope="row">
-                                {% blocktranslate with number=row.send_number %}Send {{ number }}{% endblocktranslate %}
+                                {{ row.job.created_at|date:"DATETIME_FORMAT" }}
                                 <span class="order-coverage__meta">
                                     {% blocktranslate count file_count=row.file_count trimmed %}
                                         {{ file_count }} file
@@ -85,13 +83,10 @@
                                         {% blocktranslate with failed_at=row.failed_at|date:"DATETIME_FORMAT" %}gave up {{ failed_at }}{% endblocktranslate %}
                                     </span>
                                 {% endif %}
-                            </td>
-                            <td>{{ row.job.created_at|date:"DATETIME_FORMAT" }}</td>
-                            <td>
                                 {% if row.job.last_synced_at %}
-                                    {{ row.job.last_synced_at|date:"DATETIME_FORMAT" }}
-                                {% else %}
-                                    &mdash;
+                                    <span class="order-coverage__meta">
+                                        {% blocktranslate with checked_at=row.job.last_synced_at|date:"DATETIME_FORMAT" %}last checked {{ checked_at }}{% endblocktranslate %}
+                                    </span>
                                 {% endif %}
                             </td>
                             <td>
