@@ -49,9 +49,9 @@ test = [
     "beautifulsoup4>=4.13.3,<5",  # Wagtail >=7.4 requires >=4.13.3
     "coverage>=7.6.1,<8.0",
     "dj-database-url==2.1.0",
-    "django-stubs",
+    "django-stubs==6.1.2",  # Pinned so that a stub release cannot turn CI red on its own.
     "django-test-migrations>=1.4,<2.0",
-    "djangorestframework-stubs",
+    "djangorestframework-stubs==3.18.2",  # Pinned so that a stub release cannot turn CI red on its own.
     "freezegun==1.5.1",
     "pre-commit==3.4.0",
     "pyright==1.1.390",
