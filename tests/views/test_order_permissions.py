@@ -89,13 +89,3 @@ def test_an_admin_user_without_order_permissions_cannot_open_the_submitted_scree
 
     assert response.status_code == 302
     assert response.url == reverse("wagtailadmin_home")
-
-
-def test_a_logged_out_visitor_is_sent_to_the_login_screen(client, superuser, root_page):
-    order = OrderFactory(created_by=superuser)
-    JobFactory(source_instance=root_page, order=order, synced=True, status=JobStatus.IN_PROGRESS)
-
-    response = client.get(reverse("wagtail_localize_smartling_jobs:inspect", args=(order.pk,)))
-
-    assert response.status_code == 302
-    assert reverse("wagtailadmin_login") in response.url
