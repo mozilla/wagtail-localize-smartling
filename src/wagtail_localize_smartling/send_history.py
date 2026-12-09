@@ -1,9 +1,4 @@
-"""
-One row per Smartling job an order has created.
-
-An order that was cancelled, or that failed on its way out, can be sent again,
-so the record of what it did is a list rather than a single set of fields.
-"""
+"""One row per Smartling job an order has created."""
 
 import dataclasses
 
@@ -28,10 +23,8 @@ if TYPE_CHECKING:
 @dataclasses.dataclass
 class SendRow:
     job: "Job"
-    send_number: int
     file_count: int
     locale_count: int
-    can_be_resubmitted: bool
     viewer_may_resubmit: bool
 
     @property
@@ -67,6 +60,11 @@ class SendRow:
         return format_smartling_job_url(self.job)
 
     @property
+    def can_be_resubmitted(self) -> bool:
+        """Whether this send's translations can still arrive under a new job."""
+        return self.job.needs_a_new_job and bool(self.job.translations_a_new_job_must_carry())
+
+    @property
     def resubmit_url(self) -> str:
         if not (self.can_be_resubmitted and self.viewer_may_resubmit):
             return ""
@@ -94,13 +92,11 @@ def build_send_history(order: "Order", user) -> list[SendRow]:
     rows = [
         SendRow(
             job=job,
-            send_number=send_number,
             file_count=job.file_count,  # pyright: ignore[reportAttributeAccessIssue]
             locale_count=job.locale_count,  # pyright: ignore[reportAttributeAccessIssue]
-            can_be_resubmitted=(job.needs_a_new_job and bool(job.translations_a_new_job_must_carry())),
             viewer_may_resubmit=viewer_may_resubmit,
         )
-        for send_number, job in enumerate(jobs, start=1)
+        for job in jobs
     ]
     rows.reverse()
     return rows
