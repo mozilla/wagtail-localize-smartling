@@ -281,7 +281,7 @@ class BatchItemSerializer(serializers.Serializer):
     status = serializers.CharField()
     # Only ever shown to a human, so take any shape rather than fail a sync
     # over a diagnostic.
-    errors = serializers.JSONField(allow_null=True, default="")  # pyright: ignore[reportIncompatibleMethodOverride, reportAssignmentType]
+    errors = serializers.JSONField(allow_null=True, default="")  # pyright: ignore[reportIncompatibleMethodOverride, reportAssignmentType, reportArgumentType]
 
 
 class GetBatchStatusResponseSerializer(ResponseSerializer):
