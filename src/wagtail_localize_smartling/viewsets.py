@@ -37,7 +37,7 @@ def get_users_for_filter(user):
     User = get_user_model()
     # USERNAME_FIELD is a str at runtime, but django-stubs models get_user_model()'s
     # return as a placeholder whose __getattr__ only knows "objects".
-    username_field = cast(str, User.USERNAME_FIELD)  # pyright: ignore[reportArgumentType]
+    username_field = cast(str, User.USERNAME_FIELD)  # pyright: ignore[reportAttributeAccessIssue]
 
     return User.objects.filter(pk__in=Order.objects.values_list("created_by", flat=True)).order_by(username_field)
 
