@@ -1,9 +1,4 @@
-"""
-One row per Smartling job an order has created.
-
-An order that was cancelled, or that failed on its way out, can be sent again,
-so the record of what it did is a list rather than a single set of fields.
-"""
+"""One row per Smartling job an order has created."""
 
 import dataclasses
 
