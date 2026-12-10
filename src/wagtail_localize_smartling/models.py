@@ -690,19 +690,11 @@ class Job(SyncedModel):
     # Set while a worker is pushing this job to Smartling, so a second worker
     # can tell a job waiting to be pushed from one already in flight.
     sync_started_at = models.DateTimeField(null=True, editable=False)
-    translation_source = models.ForeignKey(
-        TranslationSource,
-        on_delete=models.CASCADE,
-        related_name="smartling_jobs",
-        null=True,
-        blank=True,
-    )
     translations = models.ManyToManyField(
         Translation,
         through="JobTranslation",
         related_name="smartling_jobs",
     )
-    content_hash = models.CharField(max_length=64, blank=True)
 
     # Smartling job config fields
 
@@ -731,16 +723,6 @@ class Job(SyncedModel):
 
     project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="jobs")
     translations_imported_at = models.DateTimeField(null=True, editable=False)
-    # NB - `file_uri` isn't a field that the Smartling API returns. The
-    # intended way to get this information is from the sourceFiles value in the
-    # job details data or via the dedicated endpoint that lists files within a
-    # job, so the URI is stored here for convenience once the upload returns it.
-    #
-    # Refs:
-    #   https://api-reference.smartling.com/#tag/Jobs/operation/getJobDetails
-    #   https://api-reference.smartling.com/#tag/Jobs/operation/getJobFilesList
-    #
-    file_uri = models.CharField(max_length=255, blank=True, editable=False)
     # Error-related fields
     last_sync_error = models.TextField(blank=True)
     last_sync_error_at = models.DateTimeField(null=True, editable=False)
@@ -1192,12 +1174,10 @@ class Job(SyncedModel):
                 job = cls.objects.create(
                     project=project,
                     order=job_order,
-                    translation_source=translation_source,
                     user=user,
                     name=cls.get_default_name(translation_source, new_translations),
                     reference_number=cls.get_default_reference_number(translation_source, new_translations),
                     due_date=due_date,
-                    content_hash=content_hash,
                 )
                 JobFile.objects.create(
                     job=job,
@@ -1233,6 +1213,8 @@ class JobFile(models.Model):
         on_delete=models.CASCADE,
         related_name="smartling_job_files",
     )
+    # Empty until Smartling accepts the upload. This field determines whether
+    # the sweep sends the file or not.
     file_uri = models.CharField(max_length=255, blank=True, editable=False)
     content_hash = models.CharField(max_length=64, blank=True)
 

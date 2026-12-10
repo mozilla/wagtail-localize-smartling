@@ -483,16 +483,13 @@ def smartling_job(smartling_project, superuser, root_page) -> "Job":
     job = Job.objects.create(
         project=smartling_project,
         order=order,
-        translation_source=translation_source,
         user=superuser,
         name=Job.get_default_name(translation_source, [page_translation]),
         reference_number=Job.get_default_reference_number(translation_source, [page_translation]),
-        content_hash=compute_content_hash(translation_source.export_po()),
         first_synced_at=now,
         last_synced_at=now,
         status=JobStatus.DRAFT,
         translation_job_uid="job_to_be_cancelled",
-        file_uri="job_1_ts_1.po",
     )
     JobFile.objects.create(
         job=job,
@@ -540,16 +537,13 @@ def smartling_job_multi_locale(smartling_project, superuser, root_page) -> "Job"
     job = Job.objects.create(
         project=smartling_project,
         order=order,
-        translation_source=translation_source,
         user=superuser,
         name=Job.get_default_name(translation_source, [fr_translation, de_translation]),
         reference_number=Job.get_default_reference_number(translation_source, [fr_translation, de_translation]),
-        content_hash=compute_content_hash(translation_source.export_po()),
         first_synced_at=now,
         last_synced_at=now,
         status=JobStatus.IN_PROGRESS,
         translation_job_uid="multi_locale_job",
-        file_uri="job_multi_locale.po",
     )
     JobFile.objects.create(
         job=job,

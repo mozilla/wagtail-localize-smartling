@@ -43,7 +43,7 @@ def page_editor_and_locker(regular_user, root_page):
 @pytest.fixture()
 def source_page_of_smartling_job(smartling_job):
     """The source page of `smartling_job`: live, and awaiting translation."""
-    return smartling_job.translation_source.get_source_instance()
+    return smartling_job.files.get().translation_source.get_source_instance()
 
 
 def bulk_url(pages, **params):
@@ -202,7 +202,7 @@ def test_a_page_at_smartling_refused_for_another_reason_is_not_blamed_on_smartli
 
 
 def test_a_page_and_its_translations_are_named_once(client, page_editor_and_locker, smartling_job_multi_locale):
-    source = smartling_job_multi_locale.translation_source.get_source_instance()
+    source = smartling_job_multi_locale.files.get().translation_source.get_source_instance()
     targets = []
     for translation in smartling_job_multi_locale.translations.all():
         translation.save_target(publish=False)
