@@ -2,12 +2,13 @@ import logging
 
 from typing import Any
 
+from django.contrib import messages
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
-from django.utils import timezone
 from django.utils.functional import cached_property
 from django.utils.html import format_html
 from django.utils.translation import gettext_lazy as _
+from django.utils.translation import ngettext
 from django.views.generic import TemplateView
 from laces.components import MediaContainer
 from wagtail.admin.auth import permission_denied
@@ -19,7 +20,7 @@ from wagtail.admin.views.generic import (
 from wagtail.models import Locale
 
 from .components import LandedTranslationsPanel
-from .constants import UNTRANSLATED_STATUSES
+from .forms import ResubmitOrderForm
 from .models import Job, Project
 from .permissions import job_permission_policy
 from .templatetags.wagtail_localize_smartling_admin_tags import smartling_job_url
@@ -114,40 +115,102 @@ class SmartlingResubmitJobView(  # pyright: ignore[reportIncompatibleMethodOverr
         ]
 
     def get_object(self):
-        return get_object_or_404(Job, pk=self.kwargs.get("job_id"))
+        return get_object_or_404(
+            Job.objects.prefetch_related(*Job.RESUBMIT_SCOPE_PREFETCH), pk=self.kwargs.get("job_id")
+        )
 
     def dispatch(self, request, *args, **kwargs):
         self.object = self.get_object()
-        if self.object.status not in UNTRANSLATED_STATUSES:
+        if not self.object.needs_a_new_job:
             return permission_denied(request)
 
-        # Check that the given Job is the latest. We can use any of its translations
-        translation = self.object.translations.first()
-        if translation is None:
-            # should cover the case where the translation was converted back to an alias
-            return permission_denied(request)
-
-        # Jobs are ordered by `first_synced_at`, with null values coming at the top
-        # then pk descending.
-        latest_job = translation.smartling_jobs.values_list("pk", flat=True)[0]  # pyright: ignore[reportAttributeAccessIssue]
-        if latest_job != self.object.pk:
+        # A job carries a whole order of pages, so the order is what gets
+        # resent.
+        order = self.object.order
+        if order is None:
             return permission_denied(request)
 
         self.orders_report_url = reverse("wagtail_localize_smartling_jobs:index")
+
+        if not self.object.translations_a_new_job_must_carry():
+            return self.nothing_left_to_send(request)
+
         return super().dispatch(request, *args, **kwargs)
 
+    def get_form(self, data=None) -> ResubmitOrderForm:
+        return ResubmitOrderForm(data, order=self.object.order)
+
     def get(self, request, *args, **kwargs):
-        context = self.get_context_data(object=self.object)
-        return self.render_to_response(context)
+        return self.render_to_response(self.get_context_data(form=self.get_form()))
 
     def post(self, request, *args, **kwargs):
-        if self.object:
-            due_date = self.object.due_date
-            Job.get_or_create_from_source_and_translation_data(
-                self.object.translation_source,
-                self.object.translations.all(),
+        form = self.get_form(request.POST)
+        if not form.is_valid():
+            return self.render_to_response(self.get_context_data(form=form))
+
+        order = self.object.order
+        still_with_translators = list(self.object.pages_still_with_translators())
+        taken_over = self.object.pages_a_later_send_took_over()
+        try:
+            order.submit(
                 user=request.user,
-                due_date=due_date if due_date and due_date >= timezone.now() else None,
+                job_name=form.cleaned_data["job_name"],
+                # Held back rather than dropped by submit(), so that they are
+                # not reported as pages that have already been translated.
+                items=order.order_items.exclude(
+                    translation_source__in=still_with_translators + taken_over
+                ).select_related("translation_source"),
+                translations=self.object.translations_a_new_job_must_carry(),
+            )
+        except ValueError:
+            # A locale stopped, or landed, between opening this screen and
+            # confirming it.
+            return self.nothing_left_to_send(request)
+        except Exception:
+            logger.exception("Could not resubmit order %s", order.pk)
+            messages.error(
+                request,
+                _("'%(name)s' could not be sent to Smartling. Nothing was sent; try again.") % {"name": order.name},
+            )
+            return redirect(self.get_success_url())
+
+        messages.success(request, _("'%(name)s' was resent to Smartling.") % {"name": order.name})
+
+        if order.dropped_order_items:
+            messages.info(
+                request,
+                ngettext(
+                    "%(count)d page had already been translated and was not sent again: %(pages)s.",
+                    "%(count)d pages had already been translated and were not sent again: %(pages)s.",
+                    len(order.dropped_order_items),
+                )
+                % {"count": len(order.dropped_order_items), "pages": order.dropped_page_names},
+            )
+
+        if taken_over:
+            messages.info(
+                request,
+                ngettext(
+                    "%(count)d page is already on a later send and was not sent again: %(pages)s.",
+                    "%(count)d pages are already on a later send and were not sent again: %(pages)s.",
+                    len(taken_over),
+                )
+                % {"count": len(taken_over), "pages": ", ".join(source.object_repr for source in taken_over)},
+            )
+
+        if still_with_translators:
+            messages.info(
+                request,
+                ngettext(
+                    "%(count)d page is still with Smartling from the previous send and was not sent again: %(pages)s.",
+                    "%(count)d pages are still with Smartling from the previous send and were not sent again: "
+                    "%(pages)s.",
+                    len(still_with_translators),
+                )
+                % {
+                    "count": len(still_with_translators),
+                    "pages": ", ".join(source.object_repr for source in still_with_translators),
+                },
             )
 
         return redirect(self.get_success_url())
@@ -155,13 +218,30 @@ class SmartlingResubmitJobView(  # pyright: ignore[reportIncompatibleMethodOverr
     def get_success_url(self):
         return get_valid_next_url_from_request(self.request) or self.orders_report_url
 
-    @property
-    def confirmation_message(self):
-        return _("Are you sure you want to resubmit this job?")
+    def nothing_left_to_send(self, request):
+        messages.info(
+            request,
+            _("'%(name)s' has nothing left to send: every page in it has been translated or is still with Smartling.")
+            % {"name": self.object.order.name},
+        )
+        return redirect(self.get_success_url())
 
     def get_context_data(self, **kwargs):
-        context = super().get_context_data(**kwargs)
+        context = super().get_context_data(object=self.object, **kwargs)
         context["view"] = self
+        pending = self.object.translations_a_new_job_must_carry()
+        context["order"] = self.object.order
+        context["page_count"] = len(
+            {
+                translation.source_id  # pyright: ignore[reportAttributeAccessIssue]
+                for translation in pending
+            }
+        )
+        locale_ids = {
+            translation.target_locale_id  # pyright: ignore[reportAttributeAccessIssue]
+            for translation in pending
+        }
+        context["locale_names"] = ", ".join(str(locale) for locale in Locale.objects.filter(pk__in=locale_ids))
         if smartling_url := smartling_job_url(self.object):
             context["view_url"] = format_html(
                 '<a href="{}" title="Reference {}" target="_blank">{}</a>',
