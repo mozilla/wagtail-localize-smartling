@@ -18,7 +18,7 @@ PRE_ORDERS_MIGRATION = ("wagtail_localize_smartling", "0009_job_sync_started_at_
 POPULATE_ORDERS_MIGRATION = ("wagtail_localize_smartling", "0010_populate_orders")
 GRANT_ORDER_PERMISSIONS_MIGRATION = ("wagtail_localize_smartling", "0011_data_grant_order_permissions")
 GRANT_ORDER_VIEW_MIGRATION = ("wagtail_localize_smartling", "0013_data_grant_order_view_to_job_viewers")
-REMOVE_SINGLE_SOURCE_FIELDS_MIGRATION = ("wagtail_localize_smartling", "0016_remove_job_single_source_fields")
+REMOVE_SINGLE_SOURCE_FIELDS_MIGRATION = ("wagtail_localize_smartling", "0017_remove_job_single_source_fields")
 
 
 def _build_pre_orders_job(state, **overrides):
