@@ -15,6 +15,7 @@ from responses import matchers
 from wagtail.coreutils import get_supported_content_language_variant
 from wagtail.models import Locale, Page
 from wagtail_localize.models import LocaleSynchronization
+from wagtail_localize.views import submit_translations
 
 from wagtail_localize_smartling.api.client import client
 from wagtail_localize_smartling.api.types import (
@@ -32,6 +33,23 @@ from testapp.factories import UserFactory
 
 if TYPE_CHECKING:
     from wagtail_localize_smartling.models import Job
+
+
+@pytest.fixture()
+def a_background_worker(mocker, settings):
+    """
+    A deployment where the subtree walk is handed to a worker instead of running inline.
+
+    Returns the held tasks, so a test can run them at the moment a real worker would.
+    """
+    settings.WAGTAILLOCALIZE_JOBS = {"BACKEND": "wagtail_localize.tasks.DjangoRQJobBackend"}
+    held = []
+    mocker.patch.object(
+        submit_translations.background,
+        "enqueue",
+        side_effect=lambda func, args, kwargs: held.append(lambda: func(*args, **kwargs)),
+    )
+    return held
 
 
 @pytest.fixture(autouse=True)
