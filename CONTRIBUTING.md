@@ -68,3 +68,26 @@ To run the test app interactively, use `./testmanage.py` instead of
 `./manage.py` and then run commands as you would for a normal Django project
 (e.g. `./testmanage.py runserver 0.0.0.0:8000`, `./testmanage.py
 createcachetable`, etc.).
+
+### Dev data
+
+A fresh database has no pages and nothing to look at. To fill it with a small
+page tree and one Smartling order in each state:
+
+```sh
+./testmanage.py migrate
+./testmanage.py seed_dev_data
+./testmanage.py runserver 8000
+```
+
+Then sign in at <http://localhost:8000/admin/> as `admin` / `admin`, and go to
+<http://localhost:8000/admin/smartling-jobs/> for the orders.
+
+`seed_dev_data` **replaces** the contents of the database: it deletes every page
+and every Smartling order before it builds its own, so that everyone running it
+ends up looking at the same screen. If the database already holds pages or
+orders it asks first, unless you pass `--noinput`.
+
+It also creates the `admin` user if there is none, and resets that account's
+password to `admin` and its permissions to superuser on every run. Other users,
+locales, images and documents are left alone.
