@@ -917,7 +917,10 @@ class Job(SyncedModel):
             for job_translation in self.job_translations.all()
             if job_translation.imported_at is None
             and job_translation.translation.enabled
-            and job_translation.translation.source_id not in still_with_translators
+            and (
+                job_translation.translation.source_id  # pyright: ignore[reportAttributeAccessIssue]
+                not in still_with_translators
+            )
             and job_translation.translation_id not in carried_later
         ]
 

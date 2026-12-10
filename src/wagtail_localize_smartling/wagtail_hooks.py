@@ -6,6 +6,7 @@ from wagtail.admin.menu import MenuItem
 from wagtail.admin.staticfiles import versioned_static
 
 from . import admin_urls
+from .bulk_actions import PendingTranslationUnpublishBulkAction
 from .components import LandedTranslationsPanel, OpenOrdersPanel
 from .models import Job
 from .permissions import job_permission_policy
@@ -29,6 +30,12 @@ else:
     # Registering here stops Wagtail 8.0+ from auto-registering the viewset's
     # permission_policy, which it does with a RemovedInWagtail90Warning.
     register_permission_policy(Job, job_permission_policy, exact_class=True)
+
+
+# Registered by call rather than by decorator, because `order` is important. The
+# bulk-action registry keys on action_type and keeps the last hook it is given,
+# and hooks are sorted by `order`.
+hooks.register("register_bulk_action", PendingTranslationUnpublishBulkAction, order=100)
 
 
 @hooks.register("register_admin_urls")  # pyright: ignore[reportOptionalCall]
