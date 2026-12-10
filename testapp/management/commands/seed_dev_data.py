@@ -272,6 +272,18 @@ class Command(BaseCommand):
             blocked=True,
         )
 
+        lost = self.open_order(
+            "Brand guidelines",
+            ["Logo usage"],
+            home=home,
+            user=user,
+            notes="Sent, then its job rows deleted: nothing is left to say what Smartling made of it.",
+        )
+        self.send(lost, user=user, project=project, status=JobStatus.IN_PROGRESS)
+        # Deleted after the send, so the order keeps submitted_at with no job
+        # status left for annotate_state to read.
+        lost.jobs.all().delete()
+
     def open_order(
         self,
         name: str,
