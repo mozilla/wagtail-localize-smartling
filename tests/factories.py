@@ -178,10 +178,10 @@ def submit_order_of_pages(root_page, user, *, page_count: int = 1) -> wls_models
 
 def cancel_at_smartling(job: wls_models.Job) -> None:
     """
-    Leave a job in the state a cancellation in Smartling leaves it in.
+    Put a job in the state Smartling's own cancellation leaves it in.
 
-    A cancelled job has necessarily been pushed, and the sync-date constraint
-    refuses a status without the dates and the uid that go with it.
+    A cancelled job has always been pushed, so the status constraint rejects
+    CANCELLED unless the sync dates and the job uid are set too.
     """
     now = timezone.now()
     job.status = JobStatus.CANCELLED
@@ -193,10 +193,10 @@ def cancel_at_smartling(job: wls_models.Job) -> None:
 
 def send_to_smartling(job: wls_models.Job, status: JobStatus = JobStatus.IN_PROGRESS) -> None:
     """
-    Leave a job in the state a successful push leaves it in.
+    Put a job in the state a successful push leaves it in.
 
-    The sync dates are what separates a job Smartling has from one that never
-    got there, and the status constraint refuses a status without them.
+    The sync dates tell a job Smartling has from one that never got there. The
+    status constraint rejects any sent status without those dates and the job uid.
     """
     now = timezone.now()
     job.status = status

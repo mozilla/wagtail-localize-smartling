@@ -334,10 +334,7 @@ def test_a_cancelled_job_is_sent_again_in_full_however_much_of_it_got_out(
 def test_a_half_pushed_job_cannot_be_resubmitted_once_its_replacement_covers_all_pages(
     client, superuser, root_page, smartling_project
 ):
-    """
-    Since all the relevant pages get sent either in the original or resubmission
-    Job, so there is no nothing left to send.
-    """
+    """Between the blocked send and its replacement, every page is covered."""
     order = submit_order_of_pages(root_page, superuser, page_count=2)
     job = order.jobs.get()
     job_partially_pushed_and_blocked(job)
@@ -369,10 +366,7 @@ def test_a_submission_blocked_before_it_reached_smartling_can_be_resubmitted(
 def test_a_send_whose_pages_the_replacement_took_over_cannot_be_sent_again(
     client, superuser, root_page, smartling_project
 ):
-    """
-    The replacement carried the whole order, so the send it replaced holds
-    nothing of its own, so it has nothing to send.
-    """
+    """The replacement carried the whole order, so the send it replaced holds nothing of its own."""
     order = submit_order_of_pages(root_page, superuser)
     old_job = order.jobs.get()
     cancel_at_smartling(old_job)

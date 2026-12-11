@@ -112,6 +112,5 @@ def test_the_resubmit_link_is_hidden_from_someone_who_cannot_follow_it(
     assert denied_post.status_code == 302
     assert denied_post.url == reverse("wagtailadmin_home")
     assert order.jobs.count() == 1
-    # The viewer does not see a resubmit link on the page
     assert "Submission failed" in inspect_view_content
     assert resubmit_url not in inspect_view_content

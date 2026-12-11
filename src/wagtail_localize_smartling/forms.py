@@ -74,7 +74,8 @@ class ResubmitOrderForm(forms.Form):
                 )
             order_name = job_name[len(prefix) + 1 :]
 
-        # Any other order's name is refused.
+        # An order's first send is named after the order, so taking that name
+        # here would leave _clean_name_unique refusing to save that order.
         if Order.objects.exclude(pk=self.order.pk).filter(name__iexact=order_name).exists():
             raise ValidationError(_("An order is already called “%(name)s”. Pick another name.") % {"name": order_name})
 

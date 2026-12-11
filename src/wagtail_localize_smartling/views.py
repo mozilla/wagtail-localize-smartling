@@ -155,8 +155,8 @@ class SmartlingResubmitJobView(  # pyright: ignore[reportIncompatibleMethodOverr
             order.submit(
                 user=request.user,
                 job_name=form.cleaned_data["job_name"],
-                # Held back rather than dropped by submit(), so that they are
-                # not reported as pages that have already been translated.
+                # Excluded here rather than left for submit() to drop, which
+                # would report them as already translated.
                 items=order.order_items.exclude(
                     translation_source__in=still_with_translators + taken_over
                 ).select_related("translation_source"),

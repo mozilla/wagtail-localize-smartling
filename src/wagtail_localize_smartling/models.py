@@ -219,8 +219,8 @@ class OrderState(models.TextChoices):
     CANCELLED = "cancelled", _("Cancelled")
 
 
-# The states that say an order's last send produced nothing: the
-# job was cancelled or deleted at Smartling, or gave up before it got there.
+# The states where the latest send stalled: it was cancelled or deleted at
+# Smartling, or was blocked on its way out.
 ORDER_STATES_NEEDING_ATTENTION = (OrderState.FAILED, OrderState.CANCELLED)
 
 
@@ -891,9 +891,8 @@ class Job(SyncedModel):
         """
         What is outstanding on this send and on no later one.
 
-        A Job that successfully submitted a page and failed to send another
-        page, that was later resumitted (as a new Job) can still hold a page,
-        because the resumission Job sends only the failed page.
+        A resubmission carries only the pages that failed, so a later send
+        existing does not mean this one has nothing left.
         """
         later_sends = [job for job in self.order.jobs.all() if job.pk > self.pk] if self.order_id else []
         carried_later = {

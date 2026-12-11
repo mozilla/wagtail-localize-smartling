@@ -44,9 +44,9 @@ def smartling_edit_translation_message(context):
             # Blocked on its way out, so no status of Smartling's describes it.
             message = _("The latest Smartling job for this translation never reached Smartling.")
 
-        # The same gate the resubmit view applies: a send whose locales have
-        # all arrived, whose remaining pages are still with a translator, or
-        # whose work a later send took on, has nothing left to offer.
+        # The same gate the resubmit view applies. A send has nothing left to
+        # offer once every translation it carried has landed, gone to a
+        # translator, been switched off, or moved to a later send.
         order = latest_job.order
         if order is not None and latest_job.translations_a_new_job_must_carry():
             resubmit_url = set_query_params(
