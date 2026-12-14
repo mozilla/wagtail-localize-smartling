@@ -145,12 +145,12 @@ def sync_job(job_id: int) -> None:
     """
     # We claim a job for the sync, so that we properly handle any uploads that
     # fail.
-    job = _claim_job_for_sync(job_id)
-    if job is None:
+    claim = _claim_job_for_sync(job_id)
+    if claim is None:
         logger.info("Job %s is already being synced, skipping", job_id)
         return
 
-    claimed_at = job.sync_started_at
+    job, claimed_at = claim
     was_blocked = job.sync_blocked
     # A blocked job is never pushed again, since its push failed.
     pushing = not was_blocked and job.push_is_incomplete
@@ -209,8 +209,13 @@ def sync_job(job_id: int) -> None:
 
 
 @transaction.atomic
-def _claim_job_for_sync(job_id: int) -> "Job | None":
-    """Take the sync lease on a job, or return None if another worker holds it."""
+def _claim_job_for_sync(job_id: int) -> "tuple[Job, datetime] | None":
+    """
+    Take the sync lease on a job, or return None if another worker holds it.
+
+    The claim's timestamp comes back with the job because _release_claim needs
+    the exact value written here to tell our claim from a later worker's.
+    """
     # Imported here because models imports this module for sync_job.
     from .models import Job
 
@@ -225,9 +230,10 @@ def _claim_job_for_sync(job_id: int) -> "Job | None":
     if job.sync_started_at is not None and job.sync_started_at > beginning_of_sync_lease_window:
         return None
 
-    job.sync_started_at = timezone.now()
+    claimed_at = timezone.now()
+    job.sync_started_at = claimed_at
     job.save(update_fields=["sync_started_at"])
-    return job
+    return job, claimed_at
 
 
 def _release_claim(job: "Job", *, claimed_at: datetime) -> None:
@@ -556,7 +562,7 @@ def _check_and_import_completed_locales(job: "Job") -> list[Translation]:
 
     for job_translation in pending_job_translations:
         translation = job_translation.translation
-        job_file = job_files_by_source.get(translation.source_id)
+        job_file = job_files_by_source.get(translation.source_id)  # pyright: ignore[reportAttributeAccessIssue]
         if job_file is None:
             logger.warning(
                 "Translation %s belongs to no file of job %s, skipping",

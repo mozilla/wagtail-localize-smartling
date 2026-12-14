@@ -11,7 +11,7 @@ from wagtail import blocks
 from wagtail.models import Locale, Site, TranslatableMixin
 from wagtail_localize.models import TranslatableObject, Translation, TranslationSource
 
-from .models import BodyBlock, InfoPage, InfoSnippet
+from .models import BodyBlock, InfoPage, InfoSnippet, UnlockedPage
 
 
 class UserFactory(factory.django.DjangoModelFactory):
@@ -90,6 +90,11 @@ class InfoPageFactory(wagtail_factories.PageFactory):
                 **kwargs,
             }
         )
+
+
+class UnlockedPageFactory(wagtail_factories.PageFactory):
+    class Meta:  # pyright: ignore[reportIncompatibleVariableOverride]
+        model = UnlockedPage
 
 
 class InfoSnippetFactory(factory.django.DjangoModelFactory):
