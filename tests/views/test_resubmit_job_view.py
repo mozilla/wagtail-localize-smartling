@@ -2,6 +2,7 @@ import pytest
 
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.html import escape
 from pytest_django.asserts import assertRedirects
 from wagtail.models import Locale
 from wagtail_localize.models import Translation
@@ -20,7 +21,7 @@ from tests.factories import (
     cancel_at_smartling,
     submit_order_of_pages,
 )
-from tests.views.helpers import reported_messages, resubmit_url
+from tests.views.helpers import get_form_errors, reported_messages, resubmit_url
 
 
 pytestmark = pytest.mark.django_db
@@ -398,7 +399,9 @@ def test_a_name_another_job_already_has_is_refused(client, superuser, root_page,
     response = client.post(resubmit_url(job), {"job_name": job.name})
 
     assert response.status_code == 200
-    assert "already called" in response.content.decode()
+    errors = get_form_errors(response, "job_name")
+    assert [error.code for error in errors] == ["job_name_taken"]
+    assert escape(errors[0].message) in response.content.decode()
     assert order.jobs.count() == 1
 
 
@@ -488,6 +491,9 @@ def test_a_resend_name_without_the_configured_prefix_is_refused(
     refused_response = client.post(resubmit_url(job), {"job_name": "Rerun by hand"})
 
     assert refused_response.status_code == 200
+    errors = get_form_errors(refused_response, "job_name")
+    assert [error.code for error in errors] == ["missing_prefix"]
+    assert escape(errors[0].message) in refused_response.content.decode()
     assert order.jobs.count() == 1
 
 
@@ -521,7 +527,9 @@ def test_a_resend_under_the_name_of_another_order_is_refused(
     response = client.post(resubmit_url(job), {"job_name": f"WWW {waiting_order.name}"})
 
     assert response.status_code == 200
-    assert "already called" in response.content.decode()
+    errors = get_form_errors(response, "job_name")
+    assert [error.code for error in errors] == ["order_name_taken"]
+    assert escape(errors[0].message) in response.content.decode()
     assert order.jobs.count() == 1
 
 

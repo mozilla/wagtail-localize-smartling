@@ -1,6 +1,7 @@
 import html
 
 from django.contrib.messages import get_messages
+from django.core.exceptions import ValidationError
 from django.http import HttpResponse
 from django.urls import reverse
 
@@ -21,3 +22,13 @@ def reported_messages(response: HttpResponse) -> str:
     messages are covered too.
     """
     return " ".join(" ".join(html.unescape(str(message)).split()) for message in get_messages(response.wsgi_request))
+
+
+def get_form_errors(response: HttpResponse, field: str) -> list[ValidationError]:
+    """
+    The errors the form raised on `field`, in the order it raised them.
+
+    Empty when the form raised none, so that a caller comparing codes gets a
+    mismatch it can read rather than a KeyError.
+    """
+    return response.context["form"].errors.as_data().get(field, [])

@@ -60,7 +60,8 @@ class ResubmitOrderForm(forms.Form):
         # background task, which a user won't see.
         if Job.objects.filter(name__iexact=job_name).exists():
             raise ValidationError(
-                _("A Smartling job is already called “%(name)s”. Pick another name.") % {"name": job_name}
+                _("A Smartling job is already called “%(name)s”. Pick another name.") % {"name": job_name},
+                code="job_name_taken",
             )
 
         prefix = smartling_settings.JOB_NAME_PREFIX
@@ -70,13 +71,17 @@ class ResubmitOrderForm(forms.Form):
             # Smartling end.
             if not job_name.startswith(f"{prefix} "):
                 raise ValidationError(
-                    _("Keep the “%(prefix)s ” that every job from here carries.") % {"prefix": prefix}
+                    _("Keep the “%(prefix)s ” that every job from here carries.") % {"prefix": prefix},
+                    code="missing_prefix",
                 )
             order_name = job_name[len(prefix) + 1 :]
 
         # An order's first send is named after the order, so taking that name
         # here would leave _clean_name_unique refusing to save that order.
         if Order.objects.exclude(pk=self.order.pk).filter(name__iexact=order_name).exists():
-            raise ValidationError(_("An order is already called “%(name)s”. Pick another name.") % {"name": order_name})
+            raise ValidationError(
+                _("An order is already called “%(name)s”. Pick another name.") % {"name": order_name},
+                code="order_name_taken",
+            )
 
         return job_name
