@@ -1,0 +1,89 @@
+import pytest
+
+from django.test import RequestFactory
+from django.utils import timezone
+from wagtail_localize.models import Translation
+
+from wagtail_localize_smartling.templatetags.wagtail_localize_smartling_admin_tags import (
+    smartling_edit_translation_message,
+)
+
+from tests.factories import cancel_at_smartling, send_to_smartling, submit_order_of_pages
+
+
+pytestmark = pytest.mark.django_db
+
+
+def get_banner_for(translation) -> str:
+    """The warning the translation edit page draws above the editor."""
+    context = {"translation": translation, "request": RequestFactory().get("/admin/")}
+    return str(smartling_edit_translation_message(context)["message"])
+
+
+def test_the_banner_offers_a_resubmit_that_names_the_order(superuser, root_page, smartling_project):
+    order = submit_order_of_pages(root_page, superuser)
+    cancel_at_smartling(order.jobs.get())
+
+    banner = get_banner_for(order.jobs.get().translations.first())
+
+    assert "cancelled" in banner
+    assert "Resubmit" in banner
+    assert order.name in banner
+
+
+def test_the_banner_hides_resubmit_when_the_order_has_moved_on(superuser, root_page, smartling_project):
+    order = submit_order_of_pages(root_page, superuser, page_count=2)
+    cancelled_job = order.jobs.get()
+    cancel_at_smartling(cancelled_job)
+    landed_job_translation = cancelled_job.job_translations.first()
+    landed_job_translation.imported_at = timezone.now()
+    landed_job_translation.save(update_fields=["imported_at"])
+    still_pending = Translation.objects.filter(
+        pk__in=cancelled_job.job_translations.filter(imported_at__isnull=True).values("translation")
+    )
+    order.submit(user=superuser, job_name="Second attempt", translations=still_pending)
+
+    banner = get_banner_for(landed_job_translation.translation)
+
+    assert "cancelled" in banner
+    assert "resubmit" not in banner.lower()
+
+
+def test_the_banner_names_a_live_job_without_offering_a_resubmit(superuser, root_page, smartling_project):
+    order = submit_order_of_pages(root_page, superuser)
+
+    banner = get_banner_for(order.jobs.get().translations.first())
+
+    assert "managed by Smartling" in banner
+    assert "resubmit" not in banner.lower()
+
+
+def test_the_banner_hides_resubmit_once_every_locale_has_arrived(superuser, root_page, smartling_project):
+    order = submit_order_of_pages(root_page, superuser)
+    cancelled_job = order.jobs.get()
+    cancel_at_smartling(cancelled_job)
+    cancelled_job.job_translations.update(imported_at=timezone.now())
+
+    banner = get_banner_for(cancelled_job.translations.first())
+
+    assert "cancelled" in banner
+    assert "resubmit" not in banner.lower()
+
+
+def test_the_banner_describes_the_send_that_replaced_a_blocked_one(superuser, root_page, smartling_project):
+    order = submit_order_of_pages(root_page, superuser)
+    blocked_job = order.jobs.get()
+    blocked_job.record_sync_failure(ValueError("duplicate job name"), permanent=True, pushing=True)
+    order.submit(
+        user=superuser,
+        job_name="Second attempt",
+        translations=Translation.objects.filter(pk__in=blocked_job.job_translations.values("translation")),
+    )
+    live_job = order.get_latest_job()
+    assert live_job is not None
+    send_to_smartling(live_job)
+
+    banner = get_banner_for(live_job.translations.first())
+
+    assert "managed by Smartling" in banner
+    assert "never reached Smartling" not in banner

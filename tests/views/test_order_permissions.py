@@ -7,7 +7,8 @@ from wagtail_localize_smartling import models as wls_models
 from wagtail_localize_smartling.api.types import JobStatus
 
 from testapp.factories import UserFactory
-from tests.factories import JobFactory, OrderFactory
+from tests.factories import JobFactory, OrderFactory, submit_order_of_pages
+from tests.views.helpers import resubmit_url
 
 
 pytestmark = pytest.mark.django_db
@@ -89,3 +90,27 @@ def test_an_admin_user_without_order_permissions_cannot_open_the_submitted_scree
 
     assert response.status_code == 302
     assert response.url == reverse("wagtailadmin_home")
+
+
+def test_the_resubmit_link_is_hidden_from_someone_who_cannot_follow_it(
+    client, order_viewer, superuser, root_page, smartling_project
+):
+    order = submit_order_of_pages(root_page, superuser)
+    job = order.jobs.get()
+    job.record_sync_failure(ValueError("duplicate job name"), permanent=True, pushing=True)
+    client.force_login(order_viewer)
+    assert order.jobs.count() == 1
+
+    denied_get = client.get(resubmit_url(job))
+    denied_post = client.post(resubmit_url(job), {"job_name": "Second attempt"})
+    inspect_view_content = client.get(
+        reverse("wagtail_localize_smartling_jobs:inspect", args=(order.pk,))
+    ).content.decode()
+
+    assert denied_get.status_code == 302
+    assert denied_get.url == reverse("wagtailadmin_home")
+    assert denied_post.status_code == 302
+    assert denied_post.url == reverse("wagtailadmin_home")
+    assert order.jobs.count() == 1
+    assert "Submission failed" in inspect_view_content
+    assert resubmit_url(job) not in inspect_view_content
