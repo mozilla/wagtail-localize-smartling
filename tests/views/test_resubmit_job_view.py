@@ -175,7 +175,7 @@ def test_a_page_that_came_back_is_not_called_still_with_smartling(client, superu
 
     response = client.post(resubmit_url(job), {"job_name": "Second attempt"})
 
-    assert list(job.pages_still_with_translators()) == []
+    assert list(job.get_pages_still_with_translators()) == []
     assert "still with Smartling" not in reported_messages(response)
     assert uploaded.translation_source.object_repr in reported_messages(response)
     assert "had already been translated" in reported_messages(response)
@@ -316,7 +316,7 @@ def test_a_half_pushed_job_cannot_be_resubmitted_once_its_replacement_covers_all
 
     assertRedirects(response_third_attempt, ORDERS_INDEX)
     assert "nothing left to send" in reported_messages(response_third_attempt)
-    assert job.translations_a_new_job_must_carry() == []
+    assert job.get_translations_a_new_job_must_carry() == []
     assert order.jobs.count() == 2
 
 
@@ -349,7 +349,7 @@ def test_a_send_whose_pages_the_replacement_took_over_cannot_be_sent_again(
 
     assertRedirects(response, ORDERS_INDEX)
     assert "nothing left to send" in reported_messages(response)
-    assert old_job.translations_a_new_job_must_carry() == []
+    assert old_job.get_translations_a_new_job_must_carry() == []
     assert order.jobs.count() == 2
 
 

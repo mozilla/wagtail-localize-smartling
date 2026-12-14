@@ -132,8 +132,8 @@ class SmartlingResubmitJobView(  # pyright: ignore[reportIncompatibleMethodOverr
 
         self.orders_report_url = reverse("wagtail_localize_smartling_jobs:index")
 
-        if not self.object.translations_a_new_job_must_carry():
-            return self.nothing_left_to_send(request)
+        if not self.object.get_translations_a_new_job_must_carry():
+            return self._report_nothing_left_to_send(request)
 
         return super().dispatch(request, *args, **kwargs)
 
@@ -149,8 +149,8 @@ class SmartlingResubmitJobView(  # pyright: ignore[reportIncompatibleMethodOverr
             return self.render_to_response(self.get_context_data(form=form))
 
         order = self.object.order
-        still_with_translators = list(self.object.pages_still_with_translators())
-        taken_over = self.object.pages_a_later_send_took_over()
+        still_with_translators = list(self.object.get_pages_still_with_translators())
+        taken_over = self.object.get_pages_a_later_send_took_over()
         try:
             order.submit(
                 user=request.user,
@@ -160,12 +160,12 @@ class SmartlingResubmitJobView(  # pyright: ignore[reportIncompatibleMethodOverr
                 items=order.order_items.exclude(
                     translation_source__in=still_with_translators + taken_over
                 ).select_related("translation_source"),
-                translations=self.object.translations_a_new_job_must_carry(),
+                translations=self.object.get_translations_a_new_job_must_carry(),
             )
         except ValueError:
             # A locale stopped, or landed, between opening this screen and
             # confirming it.
-            return self.nothing_left_to_send(request)
+            return self._report_nothing_left_to_send(request)
         except Exception:
             logger.exception("Could not resubmit order %s", order.pk)
             messages.error(
@@ -218,7 +218,8 @@ class SmartlingResubmitJobView(  # pyright: ignore[reportIncompatibleMethodOverr
     def get_success_url(self):
         return get_valid_next_url_from_request(self.request) or self.orders_report_url
 
-    def nothing_left_to_send(self, request):
+    def _report_nothing_left_to_send(self, request):
+        """Say why no new job was made, then redirect where a successful resend would."""
         messages.info(
             request,
             _("'%(name)s' has nothing left to send: every page in it has been translated or is still with Smartling.")
@@ -229,7 +230,7 @@ class SmartlingResubmitJobView(  # pyright: ignore[reportIncompatibleMethodOverr
     def get_context_data(self, **kwargs):
         context = super().get_context_data(object=self.object, **kwargs)
         context["view"] = self
-        pending = self.object.translations_a_new_job_must_carry()
+        pending = self.object.get_translations_a_new_job_must_carry()
         context["order"] = self.object.order
         context["page_count"] = len(
             {

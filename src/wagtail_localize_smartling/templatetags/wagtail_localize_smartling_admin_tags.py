@@ -48,7 +48,7 @@ def smartling_edit_translation_message(context):
         # offer once every translation it carried has landed, gone to a
         # translator, been switched off, or moved to a later send.
         order = latest_job.order
-        if order is not None and latest_job.translations_a_new_job_must_carry():
+        if order is not None and latest_job.get_translations_a_new_job_must_carry():
             resubmit_url = set_query_params(
                 reverse("wagtail_localize_smartling_retry_job", args=(latest_job.pk,)),
                 {"next": context["request"].path},

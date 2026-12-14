@@ -858,22 +858,22 @@ class Job(SyncedModel):
         job_files = JobFile.objects.filter(job=OuterRef("pk"))
         return Q(translation_job_uid="") | ~Q(Exists(job_files)) | Q(Exists(job_files.filter(file_uri="")))
 
-    def pending_translations(self) -> "QuerySet[Translation]":
+    def get_pending_translations(self) -> "QuerySet[Translation]":
         """The translations this job was given that are still wanted and still missing."""
         return Translation.objects.filter(
             pk__in=self.job_translations.filter(imported_at__isnull=True).values("translation"),
             enabled=True,
         )
 
-    def pages_still_with_translators(self) -> "QuerySet[TranslationSource]":
+    def get_pages_still_with_translators(self) -> "QuerySet[TranslationSource]":
         if self.status in UNTRANSLATED_STATUSES:
             return TranslationSource.objects.none()
         return TranslationSource.objects.filter(
             pk__in=self.files.exclude(file_uri="").values("translation_source")
-        ).filter(pk__in=self.pending_translations().values("source"))
+        ).filter(pk__in=self.get_pending_translations().values("source"))
 
-    def translations_to_send_again(self) -> "QuerySet[Translation]":
-        return self.pending_translations().exclude(source__in=self.pages_still_with_translators())
+    def get_translations_to_send_again(self) -> "QuerySet[Translation]":
+        return self.get_pending_translations().exclude(source__in=self.get_pages_still_with_translators())
 
     def _jobs_after_this_one(self) -> "QuerySet[Job]":
         """The sends of this Order that came after this one."""
@@ -881,13 +881,13 @@ class Job(SyncedModel):
             return Job.objects.none()
         return Job.objects.filter(order=self.order_id, pk__gt=self.pk)
 
-    def pages_a_later_send_carries(self) -> "QuerySet[TranslationSource]":
+    def get_pages_a_later_send_carries(self) -> "QuerySet[TranslationSource]":
         """The pages a later send of this Order has since taken on."""
         return TranslationSource.objects.filter(
             pk__in=JobTranslation.objects.filter(job__in=self._jobs_after_this_one()).values("translation__source")
         )
 
-    def translations_a_new_job_must_carry(self) -> list[Translation]:
+    def get_translations_a_new_job_must_carry(self) -> list[Translation]:
         """
         What is outstanding on this send and on no later one.
 
@@ -914,12 +914,12 @@ class Job(SyncedModel):
             and job_translation.translation_id not in carried_later
         ]
 
-    def pages_a_later_send_took_over(self) -> list[TranslationSource]:
+    def get_pages_a_later_send_took_over(self) -> list[TranslationSource]:
         sources_to_send = {
             translation.source_id  # pyright: ignore[reportAttributeAccessIssue]
-            for translation in self.translations_a_new_job_must_carry()
+            for translation in self.get_translations_a_new_job_must_carry()
         }
-        return [source for source in self.pages_a_later_send_carries() if source.pk not in sources_to_send]
+        return [source for source in self.get_pages_a_later_send_carries() if source.pk not in sources_to_send]
 
     @property
     def needs_a_new_job(self) -> bool:

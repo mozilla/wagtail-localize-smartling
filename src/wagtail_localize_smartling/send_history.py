@@ -62,7 +62,7 @@ class SendRow:
     @property
     def can_be_resubmitted(self) -> bool:
         """Whether this send's translations can still arrive under a new job."""
-        return self.job.needs_a_new_job and bool(self.job.translations_a_new_job_must_carry())
+        return self.job.needs_a_new_job and bool(self.job.get_translations_a_new_job_must_carry())
 
     @property
     def resubmit_url(self) -> str:

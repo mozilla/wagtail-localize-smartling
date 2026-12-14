@@ -1745,5 +1745,7 @@ def test_a_half_pushed_job_leaves_only_the_stranded_page_for_its_replacement(sup
     job = order.jobs.get()
     uploaded, stranded = block_job_mid_push(job)
 
-    assert list(job.pages_still_with_translators()) == [uploaded.translation_source]
-    assert set(job.translations_to_send_again().values_list("source", flat=True)) == {stranded.translation_source_id}
+    assert list(job.get_pages_still_with_translators()) == [uploaded.translation_source]
+    assert set(job.get_translations_to_send_again().values_list("source", flat=True)) == {
+        stranded.translation_source_id
+    }
