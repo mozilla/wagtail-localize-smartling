@@ -28,6 +28,7 @@ from .models import ORDER_STATES_NEEDING_ATTENTION, NothingToTranslateError, Ord
 from .page_locale_table import build_coverage_table
 from .panels import OrderPagesPanel
 from .send_history import build_send_history
+from .utils import subtree_pages_arrive_later
 
 
 logger = logging.getLogger(__name__)
@@ -185,6 +186,7 @@ class OrderEditView(generic.EditView):
         context["send_count"] = len(order_items_to_send)
         context["left_out_count"] = len(left_out_order_items)
         context["page_count"] = context["send_count"] + context["left_out_count"]
+        context["subtree_pages_arrive_later"] = subtree_pages_arrive_later()
         return context
 
     def post(self, request, *args, **kwargs):

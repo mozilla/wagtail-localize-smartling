@@ -3,13 +3,16 @@ import hashlib
 from typing import TYPE_CHECKING, cast
 from urllib.parse import quote, urljoin, urlparse
 
+from django.conf import settings
 from django.urls import reverse
+from django.utils.module_loading import import_string
 from wagtail.coreutils import (
     get_content_languages,
     get_supported_content_language_variant,
 )
 from wagtail.models import Locale
 from wagtail_localize.models import LocaleSynchronization
+from wagtail_localize.tasks import ImmediateBackend
 
 from .api.types import JobStatus
 from .settings import settings as smartling_settings
@@ -25,6 +28,12 @@ if TYPE_CHECKING:
 # resends, because an order is named days before anyone knows it will be
 # resent. The hundredth send of one order outgrows what this reserves.
 LONGEST_RESEND_SUFFIX_LENGTH = len("-99")
+
+
+def subtree_pages_arrive_later() -> bool:
+    """Whether a subtree is walked by a background worker, rather than inside the request that asked for it."""
+    config = getattr(settings, "WAGTAILLOCALIZE_JOBS", {"BACKEND": "wagtail_localize.tasks.ImmediateBackend"})
+    return not issubclass(import_string(config["BACKEND"]), ImmediateBackend)
 
 
 def format_smartling_locale_id(locale_id: str) -> str:

@@ -215,3 +215,95 @@ def test_the_url_wagtail_localize_advertises_leads_here(url_name, kwargs, view_c
     match = resolve(reverse(f"wagtail_localize:{url_name}", kwargs=kwargs))
 
     assert match.func.view_class is view_class
+
+
+def test_a_subtree_submission_says_the_rest_are_on_their_way(client, page, superuser, a_background_worker):
+    order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
+    for index in range(3):
+        InfoPageFactory(parent=page, title=f"Child {index}")
+    client.force_login(superuser)
+
+    response = client.post(
+        submit_url(page),
+        {**submit_data(page, how_to_send_choice="existing", order=order.pk), "include_subtree": "on"},
+        follow=True,
+    )
+
+    content = messages_shown(response)
+    assert "The pages in its subtree are being added in the background" in content
+    assert reverse("wagtail_localize_smartling_jobs:edit", args=(order.pk,)) in content
+
+
+def test_a_submitter_who_cannot_send_the_order_is_still_told_about_the_subtree(
+    client, page, submitter_user, a_background_worker
+):
+    order = OrderFactory(submitted_at=None, created_by=submitter_user, name="WNP 157")
+    for index in range(3):
+        InfoPageFactory(parent=page, title=f"Child {index}")
+    client.force_login(submitter_user)
+
+    response = client.post(
+        submit_url(page),
+        {**submit_data(page, how_to_send_choice="existing", order=order.pk), "include_subtree": "on"},
+        follow=True,
+    )
+
+    content = messages_shown(response)
+    assert "The pages in its subtree are being added in the background" in content
+    assert "Someone who manages Smartling orders will need to send it." in content
+
+
+def test_a_single_page_submission_does_not_mention_a_subtree(client, page, superuser, a_background_worker):
+    order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
+    for index in range(3):
+        InfoPageFactory(parent=page, title=f"Child {index}")
+    client.force_login(superuser)
+
+    response = client.post(
+        submit_url(page), submit_data(page, how_to_send_choice="existing", order=order.pk), follow=True
+    )
+
+    assert "in its subtree" not in messages_shown(response)
+
+
+def test_a_subtree_whose_pages_have_already_arrived_is_not_announced(client, page, superuser):
+    # Without a background worker the subtree is walked inside the request, so nothing is on its way.
+    order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
+    for index in range(3):
+        InfoPageFactory(parent=page, title=f"Child {index}")
+    client.force_login(superuser)
+
+    response = client.post(
+        submit_url(page),
+        {**submit_data(page, how_to_send_choice="existing", order=order.pk), "include_subtree": "on"},
+        follow=True,
+    )
+
+    assert "in its subtree" not in messages_shown(response)
+    assert order.order_items.count() == 4
+
+
+def test_a_snippet_is_never_told_about_a_subtree(client, superuser, a_background_worker):
+    """A snippet has no descendants, so a forced include_subtree promises nothing."""
+    snippet = InfoSnippetFactory(content="Test snippet")
+    order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
+    client.force_login(superuser)
+    url = reverse(
+        "wagtail_localize:submit_snippet_translation",
+        kwargs={"app_label": "testapp", "model_name": "infosnippet", "pk": snippet.pk},
+    )
+
+    response = client.post(
+        url,
+        {
+            "locales": list(Locale.objects.exclude(pk=snippet.locale_id).values_list("pk", flat=True)),
+            f"{COMPONENT_PREFIX}-enabled": True,
+            f"{COMPONENT_PREFIX}-due_date": "",
+            f"{COMPONENT_PREFIX}-how_to_send_choice": "existing",
+            f"{COMPONENT_PREFIX}-order": order.pk,
+            "include_subtree": "on",
+        },
+        follow=True,
+    )
+
+    assert "in its subtree" not in messages_shown(response)
