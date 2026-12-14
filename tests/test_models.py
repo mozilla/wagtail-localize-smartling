@@ -30,7 +30,14 @@ from testapp.factories import (
     UserFactory,
 )
 from testapp.settings import job_description_callback
-from tests.factories import JobFactory, OrderFactory, OrderItemFactory, ProjectFactory
+from tests.factories import (
+    JobFactory,
+    OrderFactory,
+    OrderItemFactory,
+    ProjectFactory,
+    block_job_mid_push,
+    submit_order_of_pages,
+)
 
 
 pytestmark = pytest.mark.django_db
@@ -1731,3 +1738,12 @@ def test_submitting_an_order_whose_name_a_job_took_is_sent_under_a_free_name(
     job = order.submit(user=superuser)
 
     assert job.name == "www.firefox.com WNP 157-2"
+
+
+def test_a_half_pushed_job_leaves_only_the_stranded_page_for_its_replacement(superuser, root_page, smartling_project):
+    order = submit_order_of_pages(root_page, superuser, page_count=2)
+    job = order.jobs.get()
+    uploaded, stranded = block_job_mid_push(job)
+
+    assert list(job.pages_still_with_translators()) == [uploaded.translation_source]
+    assert set(job.translations_to_send_again().values_list("source", flat=True)) == {stranded.translation_source_id}

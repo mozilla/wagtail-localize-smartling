@@ -1,4 +1,4 @@
-from typing import Any
+from typing import Any, NamedTuple
 
 import factory
 import factory.django
@@ -204,3 +204,25 @@ def send_to_smartling(job: wls_models.Job, status: JobStatus = JobStatus.IN_PROG
     job.first_synced_at = job.first_synced_at or now
     job.last_synced_at = now
     job.save(update_fields=["status", "translation_job_uid", "first_synced_at", "last_synced_at"])
+
+
+class BlockedPush(NamedTuple):
+    """When a push is stopped halfway, it has these 2 files (1 uploaded, 1 not)."""
+
+    uploaded: wls_models.JobFile
+    stranded: wls_models.JobFile
+
+
+def block_job_mid_push(job: wls_models.Job) -> BlockedPush:
+    """Leave a job as a push that stopped between its two files."""
+    now = timezone.now()
+    job.status = JobStatus.AWAITING_AUTHORIZATION
+    job.translation_job_uid = job.translation_job_uid or f"half-pushed-job-{job.pk}"
+    job.first_synced_at = job.first_synced_at or now
+    job.last_synced_at = now
+    job.save(update_fields=["status", "translation_job_uid", "first_synced_at", "last_synced_at"])
+    uploaded, stranded = job.files.order_by("pk")
+    uploaded.file_uri = f"uploaded-{uploaded.pk}.po"
+    uploaded.save(update_fields=["file_uri"])
+    job.record_sync_failure(ValueError("file rejected by Smartling"), permanent=True, pushing=True)
+    return BlockedPush(uploaded=uploaded, stranded=stranded)
