@@ -16,6 +16,7 @@ from wagtail_localize_smartling.send_history import build_send_history
 from wagtail_localize_smartling.templatetags.wagtail_localize_smartling_admin_tags import (
     smartling_job_url,
 )
+from wagtail_localize_smartling.utils import max_job_name_length
 
 from tests.factories import (
     OrderFactory,
@@ -429,6 +430,29 @@ def test_the_resend_name_can_be_edited(client, superuser, root_page, smartling_p
     client.post(resubmit_url(job), {"job_name": "WNP 157-rerun"})
 
     assert order.jobs.exclude(pk=job.pk).get().name == "WNP 157-rerun"
+
+
+def test_a_name_longer_than_smartling_allows_is_refused(client, superuser, root_page, smartling_project):
+    order = submit_order_of_pages(root_page, superuser)
+    job = order.jobs.get()
+    cancel_at_smartling(job)
+    client.force_login(superuser)
+
+    response = client.post(resubmit_url(job), {"job_name": "y" * (max_job_name_length() + 1)})
+
+    assert [error.code for error in get_form_errors(response, "job_name")] == ["max_length"]
+    assert order.jobs.count() == 1
+
+
+def test_a_name_as_long_as_smartling_allows_is_accepted(client, superuser, root_page, smartling_project):
+    order = submit_order_of_pages(root_page, superuser)
+    job = order.jobs.get()
+    cancel_at_smartling(job)
+    client.force_login(superuser)
+
+    client.post(resubmit_url(job), {"job_name": "y" * max_job_name_length()})
+
+    assert order.jobs.exclude(pk=job.pk).get().name == "y" * max_job_name_length()
 
 
 def test_a_name_another_job_already_has_is_refused(client, superuser, root_page, smartling_project):

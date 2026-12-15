@@ -6,6 +6,7 @@ from django.utils.translation import gettext_lazy as _
 from wagtail.admin.forms import WagtailAdminModelForm
 
 from .settings import settings as smartling_settings
+from .utils import max_job_name_length
 
 
 class JobForm(WagtailAdminModelForm):
@@ -38,17 +39,13 @@ class ResubmitOrderForm(forms.Form):
     """Names the Smartling job that resending an order will create."""
 
     def __init__(self, *args, order, **kwargs):
-        # Imported here because models.py imports this module.
-        from .models import Job
-
         kwargs.setdefault("initial", {"job_name": order.suggested_job_name()})
         super().__init__(*args, **kwargs)
         self.order = order
         self.fields["job_name"] = forms.CharField(
             label=_("Job name"),
             help_text=_("Smartling refuses a name one of its jobs already has."),
-            # The name is stored as the job's own, so it cannot outgrow it.
-            max_length=Job._meta.get_field("name").max_length,  # pyright: ignore[reportAttributeAccessIssue]
+            max_length=max_job_name_length(),
         )
 
     def clean_job_name(self) -> str:
