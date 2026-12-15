@@ -21,7 +21,7 @@ from wagtail.models import Locale
 
 from .components import LandedTranslationsPanel
 from .forms import ResubmitOrderForm
-from .models import Job, Project, ResendScope
+from .models import Job, NothingToTranslateError, Project, ResendScope
 from .permissions import job_permission_policy
 from .templatetags.wagtail_localize_smartling_admin_tags import smartling_job_url
 from .utils import (
@@ -32,6 +32,11 @@ from .utils import (
 
 
 logger = logging.getLogger(__name__)
+
+NOTHING_LEFT_TO_SEND_MESSAGE = _(
+    "'%(name)s' has nothing left to send: every page in it has been translated or is still with Smartling."
+)
+COULD_NOT_RESEND_MESSAGE = _("'%(name)s' could not be sent to Smartling. Nothing was sent; try again.")
 
 
 class SmartlingStatusView(  # pyright: ignore[reportIncompatibleMethodOverride, reportGeneralTypeIssues]
@@ -167,15 +172,18 @@ class SmartlingResubmitJobView(  # pyright: ignore[reportIncompatibleMethodOverr
                 ).select_related("translation_source"),
                 translations=self.resend_scope.to_send_again,
             )
-        except ValueError:
+        except NothingToTranslateError:
             # A locale stopped, or landed, between opening this screen and
             # confirming it.
             return self._report_nothing_left_to_send(request)
         except Exception:
+            # A name taken between the form checking it and submit() checking
+            # it again lands here, as does Project.get_current() reaching
+            # Smartling on a cold cache.
             logger.exception("Could not resubmit order %s", order.pk)
             messages.error(
                 request,
-                _("'%(name)s' could not be sent to Smartling. Nothing was sent; try again.") % {"name": order.name},
+                COULD_NOT_RESEND_MESSAGE % {"name": order.name},
             )
             return redirect(self.get_success_url())
 
@@ -227,8 +235,7 @@ class SmartlingResubmitJobView(  # pyright: ignore[reportIncompatibleMethodOverr
         """Say why no new job was made, then redirect where a successful resend would."""
         messages.info(
             request,
-            _("'%(name)s' has nothing left to send: every page in it has been translated or is still with Smartling.")
-            % {"name": self.object.order.name},
+            NOTHING_LEFT_TO_SEND_MESSAGE % {"name": self.object.order.name},
         )
         return redirect(self.get_success_url())
 

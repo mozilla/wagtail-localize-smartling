@@ -10,13 +10,14 @@ from wagtail.models import Locale
 from wagtail_localize.models import Translation
 
 from wagtail_localize_smartling.api.types import JobStatus
-from wagtail_localize_smartling.models import Job, Order, OrderState
+from wagtail_localize_smartling.models import Job, NothingToTranslateError, Order, OrderState
 from wagtail_localize_smartling.page_locale_table import CellState, build_coverage_table
 from wagtail_localize_smartling.send_history import build_send_history
 from wagtail_localize_smartling.templatetags.wagtail_localize_smartling_admin_tags import (
     smartling_job_url,
 )
 from wagtail_localize_smartling.utils import max_job_name_length
+from wagtail_localize_smartling.views import COULD_NOT_RESEND_MESSAGE, NOTHING_LEFT_TO_SEND_MESSAGE
 
 from tests.factories import (
     OrderFactory,
@@ -24,7 +25,7 @@ from tests.factories import (
     cancel_at_smartling,
     submit_order_of_pages,
 )
-from tests.views.helpers import get_form_errors, reported_messages, resubmit_url
+from tests.views.helpers import get_form_errors, reported_message_levels, reported_messages, resubmit_url
 
 
 pytestmark = pytest.mark.django_db
@@ -481,6 +482,36 @@ def test_a_resend_with_nothing_left_to_send_says_so_instead_of_failing(client, s
 
     assert order.jobs.count() == 1
     assert "nothing left to send" in reported_messages(response)
+
+
+def test_a_page_that_lands_while_the_screen_is_open_leaves_nothing_to_send(
+    client, superuser, root_page, smartling_project, mocker
+):
+    order = submit_order_of_pages(root_page, superuser)
+    job = order.jobs.get()
+    cancel_at_smartling(job)
+    client.force_login(superuser)
+    mocker.patch.object(Order, "submit", side_effect=NothingToTranslateError("nothing to translate"))
+
+    response = client.post(resubmit_url(job), {"job_name": "Second attempt"})
+
+    assert reported_message_levels(response) == ["info"]
+    assert NOTHING_LEFT_TO_SEND_MESSAGE % {"name": order.name} in reported_messages(response)
+
+
+def test_a_name_taken_since_the_form_checked_it_is_reported_as_a_failure(
+    client, superuser, root_page, smartling_project, mocker
+):
+    order = submit_order_of_pages(root_page, superuser)
+    job = order.jobs.get()
+    cancel_at_smartling(job)
+    client.force_login(superuser)
+    mocker.patch.object(Order, "submit", side_effect=ValueError("A Smartling job is already called 'Second attempt'"))
+
+    response = client.post(resubmit_url(job), {"job_name": "Second attempt"})
+
+    assert reported_message_levels(response) == ["error"]
+    assert COULD_NOT_RESEND_MESSAGE % {"name": order.name} in reported_messages(response)
 
 
 def test_the_confirmation_screen_names_the_order_its_pages_and_its_locales(

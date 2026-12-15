@@ -24,6 +24,11 @@ def reported_messages(response: HttpResponse) -> str:
     return " ".join(" ".join(html.unescape(str(message)).split()) for message in get_messages(response.wsgi_request))
 
 
+def reported_message_levels(response: HttpResponse) -> list[str]:
+    """The level of each message, in the order the screen shows them."""
+    return [message.level_tag for message in get_messages(response.wsgi_request)]
+
+
 def get_form_errors(response: HttpResponse, field: str) -> list[ValidationError]:
     """
     The errors the form raised on `field`, in the order it raised them.
