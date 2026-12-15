@@ -50,8 +50,10 @@ class OrderReportFilterSet(WagtailFilterSet):
     )
     state = django_filters.ChoiceFilter(
         label=_("Status"),
+        # Order.state is a property, so there is no column to match against.
+        # get_base_queryset() annotates the state this filter reads.
+        field_name="annotated_state",
         choices=OrderState.choices,
-        method="filter_state",
         widget=forms.RadioSelect,
         empty_label=_("All"),
     )
@@ -70,9 +72,6 @@ class OrderReportFilterSet(WagtailFilterSet):
             return queryset.filter(annotated_state__in=ORDER_STATES_NEEDING_ATTENTION)
 
         return queryset.exclude(annotated_state__in=ORDER_STATES_NEEDING_ATTENTION)
-
-    def filter_state(self, queryset, name, value):
-        return queryset.filter(annotated_state=value)
 
 
 class OrderPermissionPolicy(ModelPermissionPolicy):
