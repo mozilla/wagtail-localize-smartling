@@ -58,7 +58,7 @@ class ResubmitOrderForm(forms.Form):
         job_name = self.cleaned_data["job_name"]
         # Checked here because Smartling's own rejection arrives in a
         # background task, which a user won't see.
-        if Job.objects.filter(name__iexact=job_name).exists():
+        if Job.name_is_taken(job_name):
             raise ValidationError(
                 _("A Smartling job is already called “%(name)s”. Pick another name.") % {"name": job_name},
                 code="job_name_taken",
