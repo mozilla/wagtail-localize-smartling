@@ -48,11 +48,10 @@ def listing_row_for(content: str, order_name: str) -> dict[str, str]:
     raise AssertionError(f"No row for {order_name!r} in the listing")
 
 
-def listed_order_names(content: str) -> list[str]:
+def get_listed_order_names(content: str) -> list[str]:
     """Every name the listing shows in its Order column."""
     listing = BeautifulSoup(content, "html.parser").select_one("table.listing")
-    if listing is None:
-        return []
+    assert listing is not None, "No listing table on the page"
     headings = [heading.get_text(separator=" ", strip=True) for heading in listing.select("thead th")]
     name_column = headings.index("Order")
     return [row.find_all("td")[name_column].get_text(strip=True) for row in listing.select("tbody tr")]
@@ -251,7 +250,7 @@ def test_needs_attention_finds_the_orders_whose_latest_job_went_wrong(client, su
 
     content = get_listing(client, superuser, needs_attention="true")
 
-    assert sorted(listed_order_names(content)) == sorted(
+    assert sorted(get_listed_order_names(content)) == sorted(
         [wls_models.OrderState.FAILED.label, wls_models.OrderState.CANCELLED.label]
     )
 
@@ -260,8 +259,8 @@ def test_no_order_falls_between_the_two_attention_groups(client, superuser, root
     """The "No" answer is the whole complement, not everything the database felt sure about."""
     orders = open_one_order_per_state(superuser, root_page)
 
-    needing_attention = listed_order_names(get_listing(client, superuser, needs_attention="true"))
-    the_rest = listed_order_names(get_listing(client, superuser, needs_attention="false"))
+    needing_attention = get_listed_order_names(get_listing(client, superuser, needs_attention="true"))
+    the_rest = get_listed_order_names(get_listing(client, superuser, needs_attention="false"))
 
     assert set(needing_attention) | set(the_rest) == {order.name for order in orders}
 
@@ -270,14 +269,14 @@ def test_a_resent_order_is_not_held_against_the_job_it_recovered_from(client, su
     order = OrderFactory(name="Resent", created_by=superuser)
     JobFactory(source_instance=root_page, order=order, synced=True, status=JobStatus.CANCELLED)
     JobFactory(source_instance=root_page, order=order, synced=True, status=JobStatus.IN_PROGRESS)
-    never_resent = OrderFactory(name="Still cancelled", created_by=superuser)
-    JobFactory(source_instance=root_page, order=never_resent, synced=True, status=JobStatus.CANCELLED)
+    never_resent_order = OrderFactory(name="Still cancelled", created_by=superuser)
+    JobFactory(source_instance=root_page, order=never_resent_order, synced=True, status=JobStatus.CANCELLED)
 
     content = get_listing(client, superuser, needs_attention="false")
 
     # The filter and the Status column read the same annotation, so an order the
     # listing calls "In translation" is one the filter leaves alone.
-    assert listed_order_names(content) == ["Resent"]
+    assert get_listed_order_names(content) == ["Resent"]
     assert wls_models.Order.objects.get(pk=order.pk).state == wls_models.OrderState.IN_TRANSLATION
 
 
@@ -285,12 +284,13 @@ def test_filtering_by_status_shows_only_the_orders_in_that_state(client, superus
     open_one_order_per_state(superuser, root_page)
 
     # Get the Orders shown on the listing page for each of the Order states.
-    orders_names_on_listing_page_by_state = {
-        state: listed_order_names(get_listing(client, superuser, state=state.value)) for state in wls_models.OrderState
+    listed_names_by_state = {
+        state: get_listed_order_names(get_listing(client, superuser, state=state.value))
+        for state in wls_models.OrderState
     }
 
     # Each Order state should have an Order on the listing page.
-    assert orders_names_on_listing_page_by_state == {state: [str(state.label)] for state in wls_models.OrderState}
+    assert listed_names_by_state == {state: [str(state.label)] for state in wls_models.OrderState}
 
 
 def test_the_order_column_does_not_borrow_a_sort_order_translation():

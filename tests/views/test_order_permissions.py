@@ -8,6 +8,7 @@ from wagtail_localize_smartling.api.types import JobStatus
 
 from testapp.factories import UserFactory
 from tests.factories import JobFactory, OrderFactory, submit_order_of_pages
+from tests.views.helpers import resubmit_url
 
 
 pytestmark = pytest.mark.django_db
@@ -98,11 +99,10 @@ def test_the_resubmit_link_is_hidden_from_someone_who_cannot_follow_it(
     job = order.jobs.get()
     job.record_sync_failure(ValueError("duplicate job name"), permanent=True, pushing=True)
     client.force_login(order_viewer)
-    resubmit_url = reverse("wagtail_localize_smartling_retry_job", args=(job.pk,))
     assert order.jobs.count() == 1
 
-    denied_get = client.get(resubmit_url)
-    denied_post = client.post(resubmit_url, {"job_name": "Second attempt"})
+    denied_get = client.get(resubmit_url(job))
+    denied_post = client.post(resubmit_url(job), {"job_name": "Second attempt"})
     inspect_view_content = client.get(
         reverse("wagtail_localize_smartling_jobs:inspect", args=(order.pk,))
     ).content.decode()
@@ -112,6 +112,5 @@ def test_the_resubmit_link_is_hidden_from_someone_who_cannot_follow_it(
     assert denied_post.status_code == 302
     assert denied_post.url == reverse("wagtailadmin_home")
     assert order.jobs.count() == 1
-    # The viewer does not see a resubmit link on the page
     assert "Submission failed" in inspect_view_content
-    assert resubmit_url not in inspect_view_content
+    assert resubmit_url(job) not in inspect_view_content
