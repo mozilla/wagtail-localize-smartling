@@ -1,5 +1,7 @@
 import pytest
 
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.html import escape
@@ -176,7 +178,7 @@ def test_a_page_that_came_back_is_not_called_still_with_smartling(client, superu
 
     response = client.post(resubmit_url(job), {"job_name": "Second attempt"})
 
-    assert list(job.get_pages_still_with_translators()) == []
+    assert job.get_resend_scope().still_with_translators == []
     assert "still with Smartling" not in reported_messages(response)
     assert uploaded.translation_source.object_repr in reported_messages(response)
     assert "had already been translated" in reported_messages(response)
@@ -317,7 +319,7 @@ def test_a_half_pushed_job_cannot_be_resubmitted_once_its_replacement_covers_all
 
     assertRedirects(response_third_attempt, ORDERS_INDEX)
     assert "nothing left to send" in reported_messages(response_third_attempt)
-    assert job.get_translations_a_new_job_must_carry() == []
+    assert job.get_resend_scope().to_send_again == []
     assert order.jobs.count() == 2
 
 
@@ -350,8 +352,47 @@ def test_a_send_whose_pages_the_replacement_took_over_cannot_be_sent_again(
 
     assertRedirects(response, ORDERS_INDEX)
     assert "nothing left to send" in reported_messages(response)
-    assert old_job.get_translations_a_new_job_must_carry() == []
+    assert old_job.get_resend_scope().to_send_again == []
     assert order.jobs.count() == 2
+
+
+def test_a_resend_leaves_behind_only_the_pages_the_later_send_took(client, superuser, root_page, smartling_project):
+    """A later send can take one page of an order and leave another, which this send still owes."""
+    order = submit_order_of_pages(root_page, superuser, page_count=2)
+    first_job = order.jobs.get()
+    cancel_at_smartling(first_job)
+    taken_page, stranded_page = (item.translation_source for item in order.order_items.order_by("pk"))
+    order.submit(
+        user=superuser,
+        job_name="Second attempt",
+        items=order.order_items.filter(translation_source=taken_page),
+        translations=Translation.objects.filter(source=taken_page),
+    )
+    client.force_login(superuser)
+
+    response = client.post(resubmit_url(first_job), {"job_name": "Third attempt"})
+
+    assert taken_page.object_repr in reported_messages(response)
+    assert stranded_page.object_repr not in reported_messages(response)
+    third_job = order.jobs.order_by("pk").last()
+    assert set(third_job.files.values_list("translation_source_id", flat=True)) == {stranded_page.pk}
+
+
+def test_the_confirmation_screen_costs_the_same_however_many_pages_the_order_holds(
+    client, superuser, root_page, smartling_project
+):
+    client.force_login(superuser)
+
+    def query_count_for(page_count: int) -> int:
+        order = submit_order_of_pages(root_page, superuser, page_count=page_count)
+        job = order.jobs.get()
+        cancel_at_smartling(job)
+        client.get(resubmit_url(job))
+        with CaptureQueriesContext(connection) as queries:
+            client.get(resubmit_url(job))
+        return len(queries)
+
+    assert query_count_for(page_count=2) == query_count_for(page_count=5)
 
 
 def test_a_job_that_belongs_to_no_order_cannot_be_resubmitted(client, superuser, cancelled_smartling_job):
