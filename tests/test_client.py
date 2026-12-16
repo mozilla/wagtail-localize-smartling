@@ -429,7 +429,7 @@ def test_a_batch_that_does_not_say_when_it_changed_is_still_readable(
     assert batch["updatedDate"] is None
 
 
-def test_a_batch_that_has_no_files_yet_reads_as_a_batch_with_no_files(
+def test_a_batch_status_that_omits_its_files_reads_as_no_files(
     smartling_job: "Job",
     smartling_get_batch_status,
 ):
