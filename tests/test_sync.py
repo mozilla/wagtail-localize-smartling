@@ -1134,6 +1134,40 @@ class TestAPushResumesTheBatchItOpened:
         assert job.consecutive_sync_failures == 1
         assert get_batch_uploads_from_responses(responses) == []
 
+    def test_a_file_that_failed_does_not_cost_the_job_the_files_that_landed(
+        self, root_page, smartling_get_batch_status, responses
+    ):
+        """
+        The job's files are walked in pk order, and the one that failed comes
+        first, so recording cannot depend on reaching the end of the walk.
+        """
+        job = two_file_job(root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
+        failed, landed = job.files.all()
+        landed_uri = client.get_file_uri_for_job_file(job_file=landed)
+        smartling_get_batch_status(
+            batch_uid=EARLIER_BATCH_UID,
+            status="ADDING_FILES",
+            files=[
+                {
+                    "fileUri": client.get_file_uri_for_job_file(job_file=failed),
+                    "status": "FAILED",
+                    "errors": "could not parse",
+                },
+                {"fileUri": landed_uri, "status": "COMPLETED", "errors": ""},
+            ],
+        )
+
+        with pytest.raises(SyncJobException):
+            sync_job(job.pk)
+
+        job.refresh_from_db()
+        landed.refresh_from_db()
+        failed.refresh_from_db()
+        assert landed.file_uri == landed_uri
+        assert failed.file_uri == ""
+        assert job.sync_blocked
+        assert get_batch_uploads_from_responses(responses) == []
+
 
 class TestWhatTheBatchSaysAboutEachFileOfAResumedPush:
     """

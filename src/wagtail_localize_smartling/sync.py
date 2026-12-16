@@ -3,7 +3,7 @@ import hashlib
 import logging
 
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, assert_never
+from typing import TYPE_CHECKING, NamedTuple, assert_never
 
 import polib
 
@@ -120,6 +120,26 @@ class FileAction(enum.Enum):
     REPORT_IT_UNUSABLE = enum.auto()
     WAIT_FOR_A_LATER_BATCH = enum.auto()
     WAIT_FOR_THIS_BATCH = enum.auto()
+
+
+class LandedFile(NamedTuple):
+    """A file the batch already has, under the URI Smartling knows it by."""
+
+    job_file: "JobFile"
+    file_uri: str
+
+
+class PendingFilesByNextAction(NamedTuple):
+    """
+    The files a job still owes Smartling, grouped by what the push does about each.
+
+    A file the push can only wait for is in no group: the next sweep asks the
+    batch about it again.
+    """
+
+    to_record: list[LandedFile]
+    to_send: list["JobFile"]
+    unusable_file_uris: list[str]
 
 
 def is_failure_permanent(exc: Exception) -> bool:
@@ -360,9 +380,18 @@ def _send_pending_files_in_batch(job: "Job", pending_files: list["JobFile"]) -> 
             logger.info("Batch %s of job %s is gone from Smartling", job.batch_uid, job)
             _record_batch_uid(job, "")
         else:
-            # An executing batch still has landed files to record, so this runs
-            # before the status check below.
-            pending_files = _reconcile_pending_files_with_batch(job, batch, pending_files)
+            # An executing batch still has landed files, so the recording below
+            # runs before the status check further down.
+            grouped_files = _group_pending_files_by_next_action(job, batch, pending_files)
+            for landed_file in grouped_files.to_record:
+                _record_file_uri(job, landed_file.job_file, landed_file.file_uri)
+            if grouped_files.unusable_file_uris:
+                # Raised only once every landed file is recorded, because the
+                # job blocks here and is never pushed again.
+                raise BatchFileUnusable(
+                    f"Smartling could not accept {', '.join(grouped_files.unusable_file_uris)} in batch {job.batch_uid}"
+                )
+            pending_files = grouped_files.to_send
 
             # An executing batch takes no more files, so anything left waits
             # for it to finish.
@@ -386,18 +415,19 @@ def _send_pending_files_in_batch(job: "Job", pending_files: list["JobFile"]) -> 
     _upload_files_to_batch(job, pending_files, batch_uid=batch_uid)
 
 
-def _reconcile_pending_files_with_batch(
+def _group_pending_files_by_next_action(
     job: "Job", batch: GetBatchStatusResponseData, pending_files: list["JobFile"]
-) -> list["JobFile"]:
+) -> PendingFilesByNextAction:
     """
-    Record the files the batch already has, and return those still to be sent.
+    Ask what the batch says about each file the job still owes Smartling.
 
-    A file the batch is still reading is neither recorded nor returned: the next
-    sweep picks it up. A file the batch has and cannot deliver raises
-    BatchFileUnusable.
+    Records no file URI and raises nothing, so the caller decides the order in
+    which a group is acted on.
     """
     status_by_file_uri = {item["fileUri"]: item["status"] for item in batch["files"]}
-    files_to_send = []
+    to_record = []
+    to_send = []
+    unusable_file_uris = []
 
     for job_file in pending_files:
         file_uri = client.get_file_uri_for_job_file(job_file=job_file)
@@ -405,11 +435,11 @@ def _reconcile_pending_files_with_batch(
         action = _get_next_action_for_file(batch_status=batch["status"], batch_item_status=batch_item_status)
 
         if action is FileAction.RECORD_IT_AS_SENT:
-            _record_file_uri(job, job_file, file_uri)
+            to_record.append(LandedFile(job_file=job_file, file_uri=file_uri))
         elif action is FileAction.SEND_IT_IN_A_BATCH:
-            files_to_send.append(job_file)
+            to_send.append(job_file)
         elif action is FileAction.REPORT_IT_UNUSABLE:
-            raise BatchFileUnusable(f"Smartling could not accept {file_uri} in batch {job.batch_uid}")
+            unusable_file_uris.append(file_uri)
         elif action is FileAction.WAIT_FOR_A_LATER_BATCH:
             logger.info("Batch %s of job %s was told not to expect %s", job.batch_uid, job, file_uri)
         elif action is FileAction.WAIT_FOR_THIS_BATCH:
@@ -417,7 +447,7 @@ def _reconcile_pending_files_with_batch(
         else:
             assert_never(action)
 
-    return files_to_send
+    return PendingFilesByNextAction(to_record=to_record, to_send=to_send, unusable_file_uris=unusable_file_uris)
 
 
 def _get_next_action_for_file(*, batch_status: str, batch_item_status: str | None) -> FileAction:
