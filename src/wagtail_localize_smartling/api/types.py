@@ -120,15 +120,18 @@ class UploadFileToBatchResponseData(TypedDict):
 
 class BatchItemData(TypedDict):
     fileUri: str
-    # "status" is one of UPLOADING, UPLOADED, PROCESSING, COMPLETED, FAILED or
-    # CANCELED.
+    # Any string (rather than a Literal), so that a status Smartling adds later
+    # is waited for rather than failing the sync that read it. Smartling
+    # documents UPLOADING, UPLOADED, PROCESSING, COMPLETED, FAILED and CANCELED.
     status: str
     # "errors" is documented as a JSON string, empty for a file Smartling accepted.
     errors: Any
 
 
 class GetBatchStatusResponseData(TypedDict):
-    # "status" is one of DRAFT, ADDING_FILES, EXECUTING or COMPLETED.
+    # Any string (rather than a Literal), so that a status Smartling adds later
+    # is treated as a batch that still takes files rather than failing the sync
+    # that read it. Smartling documents DRAFT, ADDING_FILES, EXECUTING and COMPLETED.
     status: str
     files: list[BatchItemData]
     # When the batch last changed. None when Smartling sends null or no date at all.

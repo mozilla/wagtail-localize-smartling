@@ -1173,10 +1173,9 @@ class TestWhatTheBatchSaysAboutEachFileOfAResumedPush:
     """
     Every pair of batch status and batch item status a resumed push can meet.
 
-    If the batch item status is something that Smartling has, but this code does
-    not list, it is called "SOMETHING_NEW". The push waits for it while the batch
-    can still take files, and sends the file in a new batch once the batch has
-    completed.
+    While the batch can still take files, the push waits for a batch item status
+    this code does not list. Once the batch has completed, the file goes in a
+    new batch instead.
     """
 
     @pytest.mark.parametrize("batch_status", ["DRAFT", "ADDING_FILES", "EXECUTING"])
@@ -1190,7 +1189,7 @@ class TestWhatTheBatchSaysAboutEachFileOfAResumedPush:
             ("FAILED", FileAction.REPORT_IT_UNUSABLE),
             ("CANCELED", FileAction.WAIT_FOR_A_LATER_BATCH),
             ("UPLOADING", FileAction.WAIT_FOR_THIS_BATCH),
-            ("SOMETHING_NEW", FileAction.WAIT_FOR_THIS_BATCH),
+            ("A_STATUS_SMARTLING_ADDED_LATER", FileAction.WAIT_FOR_THIS_BATCH),
         ],
     )
     def test_a_batch_that_has_not_finished(self, batch_status, batch_item_status, expected_action):
@@ -1208,7 +1207,7 @@ class TestWhatTheBatchSaysAboutEachFileOfAResumedPush:
             ("FAILED", FileAction.SEND_IT_IN_A_BATCH),
             ("CANCELED", FileAction.SEND_IT_IN_A_BATCH),
             ("UPLOADING", FileAction.SEND_IT_IN_A_BATCH),
-            ("SOMETHING_NEW", FileAction.SEND_IT_IN_A_BATCH),
+            ("A_STATUS_SMARTLING_ADDED_LATER", FileAction.SEND_IT_IN_A_BATCH),
         ],
     )
     def test_a_completed_batch_sends_on_everything_it_did_not_deliver(self, batch_item_status, expected_action):

@@ -463,6 +463,34 @@ def test_a_batch_item_whose_errors_are_not_a_string_is_still_readable(
     assert batch["files"][0]["errors"] == [{"key": "file.parse.error", "message": "could not parse"}]
 
 
+def test_a_batch_item_in_a_status_this_code_does_not_list_is_still_readable(
+    smartling_job: "Job",
+    smartling_get_batch_status,
+):
+    """A status Smartling adds later reaches the sync, which waits for it instead of failing."""
+    smartling_get_batch_status(
+        batch_uid="test-batch-uid",
+        status="ADDING_FILES",
+        files=[{"fileUri": "job_1_ts_1.po", "status": "A_STATUS_SMARTLING_ADDED_LATER", "errors": ""}],
+    )
+
+    batch = client.get_batch_status(job=smartling_job, batch_uid="test-batch-uid")
+
+    assert batch["files"][0]["status"] == "A_STATUS_SMARTLING_ADDED_LATER"
+
+
+def test_a_batch_in_a_status_this_code_does_not_list_is_still_readable(
+    smartling_job: "Job",
+    smartling_get_batch_status,
+):
+    """A status Smartling adds later reaches the sync, which keeps sending files to the batch."""
+    smartling_get_batch_status(batch_uid="test-batch-uid", status="A_STATUS_SMARTLING_ADDED_LATER", files=[])
+
+    batch = client.get_batch_status(job=smartling_job, batch_uid="test-batch-uid")
+
+    assert batch["status"] == "A_STATUS_SMARTLING_ADDED_LATER"
+
+
 def test_file_uri_is_per_file_not_per_job(root_page):
     # A source the job never sends, so that file ids and source ids do not
     # line up and a URI built from the wrong one of the two cannot pass by luck.
