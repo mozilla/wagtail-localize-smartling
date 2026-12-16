@@ -20,11 +20,13 @@ from wagtail_localize_smartling.models import Job, JobTranslation
 from wagtail_localize_smartling.sync import (
     BATCH_STALL_LIMIT_SECONDS,
     SYNC_LEASE_SECONDS,
+    FileAction,
     FileURIMismatch,
     SyncJobException,
     _check_and_import_completed_locales,
     _compute_translation_hash,
     _download_and_apply_translations,
+    _get_next_action_for_file,
     _import_translation_for_locale,
     _initial_sync,
     _release_claim,
@@ -1131,6 +1133,60 @@ class TestAPushResumesTheBatchItOpened:
         assert job.sync_blocked
         assert job.consecutive_sync_failures == 1
         assert get_batch_uploads_from_responses(responses) == []
+
+
+class TestWhatTheBatchSaysAboutEachFileOfAResumedPush:
+    """
+    Every pair of batch status and batch item status a resumed push can meet.
+
+    If the batch item status is something that Smartling has, but this code does
+    not list, it is called "SOMETHING_NEW". The push waits for it while the batch
+    can still take files, and sends the file in a new batch once the batch has
+    completed.
+    """
+
+    @pytest.mark.parametrize("batch_status", ["DRAFT", "ADDING_FILES", "EXECUTING"])
+    @pytest.mark.parametrize(
+        ("batch_item_status", "expected_action"),
+        [
+            (None, FileAction.SEND_IT_IN_A_BATCH),
+            ("UPLOADED", FileAction.RECORD_IT_AS_SENT),
+            ("PROCESSING", FileAction.RECORD_IT_AS_SENT),
+            ("COMPLETED", FileAction.RECORD_IT_AS_SENT),
+            ("FAILED", FileAction.REPORT_IT_UNUSABLE),
+            ("CANCELED", FileAction.WAIT_FOR_A_LATER_BATCH),
+            ("UPLOADING", FileAction.WAIT_FOR_THIS_BATCH),
+            ("SOMETHING_NEW", FileAction.WAIT_FOR_THIS_BATCH),
+        ],
+    )
+    def test_a_batch_that_has_not_finished(self, batch_status, batch_item_status, expected_action):
+        action = _get_next_action_for_file(batch_status=batch_status, batch_item_status=batch_item_status)
+
+        assert action == expected_action
+
+    @pytest.mark.parametrize(
+        ("batch_item_status", "expected_action"),
+        [
+            (None, FileAction.SEND_IT_IN_A_BATCH),
+            ("UPLOADED", FileAction.RECORD_IT_AS_SENT),
+            ("PROCESSING", FileAction.RECORD_IT_AS_SENT),
+            ("COMPLETED", FileAction.RECORD_IT_AS_SENT),
+            ("FAILED", FileAction.SEND_IT_IN_A_BATCH),
+            ("CANCELED", FileAction.SEND_IT_IN_A_BATCH),
+            ("UPLOADING", FileAction.SEND_IT_IN_A_BATCH),
+            ("SOMETHING_NEW", FileAction.SEND_IT_IN_A_BATCH),
+        ],
+    )
+    def test_a_completed_batch_sends_on_everything_it_did_not_deliver(self, batch_item_status, expected_action):
+        """
+        A finished batch moves no further, so every file it did not deliver needs a batch of its own.
+
+        A file Smartling marked FAILED is sent again, rather than reported
+        unusable, because the completed-batch check comes before the FAILED check.
+        """
+        action = _get_next_action_for_file(batch_status="COMPLETED", batch_item_status=batch_item_status)
+
+        assert action == expected_action
 
 
 class TestPollingIsPerFile:

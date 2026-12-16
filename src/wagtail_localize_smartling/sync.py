@@ -1,8 +1,9 @@
+import enum
 import hashlib
 import logging
 
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, assert_never
 
 import polib
 
@@ -109,6 +110,16 @@ BATCH_ITEM_STATUS_FAILED = "FAILED"
 # A file cancelled in Smartling lets the batch finish without it, and the job
 # still owes Smartling that file.
 BATCH_ITEM_STATUS_CANCELED = "CANCELED"
+
+
+class FileAction(enum.Enum):
+    """What a resumed push does about one file, having read the batch's record of it."""
+
+    RECORD_IT_AS_SENT = enum.auto()
+    SEND_IT_IN_A_BATCH = enum.auto()
+    REPORT_IT_UNUSABLE = enum.auto()
+    WAIT_FOR_A_LATER_BATCH = enum.auto()
+    WAIT_FOR_THIS_BATCH = enum.auto()
 
 
 def is_failure_permanent(exc: Exception) -> bool:
@@ -391,31 +402,53 @@ def _reconcile_pending_files_with_batch(
     for job_file in pending_files:
         file_uri = client.get_file_uri_for_job_file(job_file=job_file)
         batch_item_status = status_by_file_uri.get(file_uri)
+        action = _get_next_action_for_file(batch_status=batch["status"], batch_item_status=batch_item_status)
 
-        if batch_item_status in BATCH_ITEM_STATUSES_THAT_LANDED:
-            # The file reached Smartling and our record of the upload was lost.
+        if action is FileAction.RECORD_IT_AS_SENT:
             _record_file_uri(job, job_file, file_uri)
-        elif batch["status"] == BATCH_STATUS_COMPLETED:
-            # Nothing a finished batch holds will progress any further, so
-            # whatever it did not deliver needs a batch of its own.
+        elif action is FileAction.SEND_IT_IN_A_BATCH:
             files_to_send.append(job_file)
-        elif batch_item_status is None:
-            # Declared when the batch was created, but never sent.
-            files_to_send.append(job_file)
-        elif batch_item_status == BATCH_ITEM_STATUS_FAILED:
-            # Smartling has the bytes, cannot read them, and will not take them
-            # again. Sending the same file to a new batch would only hide that.
+        elif action is FileAction.REPORT_IT_UNUSABLE:
             raise BatchFileUnusable(f"Smartling could not accept {file_uri} in batch {job.batch_uid}")
-        elif batch_item_status == BATCH_ITEM_STATUS_CANCELED:
-            # A cancelled file lets the batch finish, and a later sweep sends
-            # the file in a new batch.
+        elif action is FileAction.WAIT_FOR_A_LATER_BATCH:
             logger.info("Batch %s of job %s was told not to expect %s", job.batch_uid, job, file_uri)
-        else:
-            # UPLOADING, or a status this code does not list: the batch is
-            # already handling the file and would refuse it a second time.
+        elif action is FileAction.WAIT_FOR_THIS_BATCH:
             logger.info("Batch %s of job %s is still handling %s (%s)", job.batch_uid, job, file_uri, batch_item_status)
+        else:
+            assert_never(action)
 
     return files_to_send
+
+
+def _get_next_action_for_file(*, batch_status: str, batch_item_status: str | None) -> FileAction:
+    """
+    Return what a resumed push should do about one file, given what the batch says.
+
+    A batch_item_status of None means the batch has no record of the file at all.
+    A completed batch decides the answer before a FAILED status does, so a file
+    Smartling rejected is sent again rather than reported unusable.
+    """
+    if batch_item_status in BATCH_ITEM_STATUSES_THAT_LANDED:
+        # The file reached Smartling and our record of the upload was lost.
+        return FileAction.RECORD_IT_AS_SENT
+    if batch_status == BATCH_STATUS_COMPLETED:
+        # Nothing a finished batch holds will progress any further, so whatever
+        # it did not deliver needs a batch of its own.
+        return FileAction.SEND_IT_IN_A_BATCH
+    if batch_item_status is None:
+        # Declared when the batch was created, but never sent.
+        return FileAction.SEND_IT_IN_A_BATCH
+    if batch_item_status == BATCH_ITEM_STATUS_FAILED:
+        # Smartling has the bytes, cannot read them, and will not take them
+        # again. Sending the same file to a new batch would only hide that.
+        return FileAction.REPORT_IT_UNUSABLE
+    if batch_item_status == BATCH_ITEM_STATUS_CANCELED:
+        # A cancelled file lets the batch finish, and a later sweep sends the
+        # file in a new batch.
+        return FileAction.WAIT_FOR_A_LATER_BATCH
+    # UPLOADING, or a status this code does not list: the batch is already
+    # handling the file and would refuse it a second time.
+    return FileAction.WAIT_FOR_THIS_BATCH
 
 
 def _check_batch_is_still_moving(job: "Job", batch: GetBatchStatusResponseData) -> None:
