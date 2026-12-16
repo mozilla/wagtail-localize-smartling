@@ -131,7 +131,7 @@ class GetBatchStatusResponseData(TypedDict):
     # "status" is one of DRAFT, ADDING_FILES, EXECUTING or COMPLETED.
     status: str
     files: list[BatchItemData]
-    # When the batch last changed, if Smartling said.
+    # When the batch last changed. None when Smartling sends null or no date at all.
     updatedDate: datetime | None
 
 

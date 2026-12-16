@@ -747,9 +747,8 @@ class TestAPushResumesTheBatchItOpened:
     A push that stopped part-way asks its open batch about each file, instead of
     opening a second batch.
 
-    Smartling processes one batch per job at a time and refuses a file URI a
-    batch already holds, so we determine what happened with the batch's files,
-    and resume for any files that need to be resumed.
+    Smartling refuses a file URI a batch already holds, so a second batch could
+    not take the files the first one has.
     """
 
     def test_the_batch_is_recorded_before_the_first_file_is_uploaded(
@@ -932,10 +931,7 @@ class TestAPushResumesTheBatchItOpened:
     def test_a_file_cancelled_inside_a_live_batch_in_smarling_waits_for_the_batch_to_finish(
         self, root_page, smartling_get_batch_status, responses
     ):
-        """
-        Cancelling a file (in Smartling) is what lets a batch run without it, so
-        the batch will finish and it can be re-sent.
-        """
+        """A file cancelled in Smartling is left to wait, and the push it belongs to has not failed."""
         job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
         pending = job.files.get()
         smartling_get_batch_status(
@@ -1089,7 +1085,7 @@ class TestAPushResumesTheBatchItOpened:
     def test_a_batch_that_stays_quiet_never_blocks_the_job(
         self, root_page, smartling_get_batch_status, smartling_settings, responses
     ):
-        """A blocked job is never pushed again, so it should not get blocked from a quiet batch."""
+        """A blocked job is never pushed again, so a batch that may still finish must not block it."""
         smartling_settings.SYNC_FAILURE_LIMIT = 2
         job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
         stalled_at = timezone.now() - timedelta(seconds=BATCH_STALL_LIMIT_SECONDS + 1)

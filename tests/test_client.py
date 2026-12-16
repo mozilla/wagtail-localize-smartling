@@ -409,7 +409,7 @@ def test_a_batch_status_says_when_the_batch_last_changed(
     smartling_job: "Job",
     smartling_get_batch_status,
 ):
-    """A batch that stops changing is how a stuck push is told from a slow one."""
+    """The stall check compares updatedDate against now, so it must arrive as a datetime."""
     last_changed = datetime(2026, 1, 15, 10, 0, tzinfo=UTC)
     smartling_get_batch_status(batch_uid="test-batch-uid", status="EXECUTING", updated_date=last_changed)
 

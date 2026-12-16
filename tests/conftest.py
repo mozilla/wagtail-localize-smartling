@@ -109,7 +109,8 @@ def smartling_reporter():
     return user
 
 
-# Tells a specific Smartling error apart from "the test did not care".
+# Tells "no updated date given" apart from an explicit None, which leaves the
+# date out of the response.
 UNSPECIFIED = object()
 
 
