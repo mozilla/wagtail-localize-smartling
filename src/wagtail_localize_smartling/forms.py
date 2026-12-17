@@ -11,7 +11,7 @@ from wagtail.admin.forms import WagtailAdminModelForm
 from wagtail.models import Page
 
 from .settings import settings as smartling_settings
-from .utils import job_name_begins_with_prefix, max_job_name_length, name_without_job_prefix
+from .utils import get_name_without_job_prefix, has_job_name_prefix, max_job_name_length
 
 
 if TYPE_CHECKING:
@@ -65,9 +65,9 @@ class JobForm(WagtailAdminModelForm):
             # A page with descendants may be sent as a subtree, which has to go
             # into an order, so the page title is offered as the order name. A
             # second send of the same section would clash with the open order,
-            # so a name _order_name_error refuses is not offered.
+            # so a name _get_order_name_error refuses is not offered.
             suggested_order_name = str(source_object_instance)[: self.fields["new_order_name"].max_length]
-            if not self._order_name_error(suggested_order_name):
+            if not self._get_order_name_error(suggested_order_name):
                 self.fields["new_order_name"].initial = suggested_order_name
         self.fields["due_date"].help_text = _(
             "Applies to this job, or to the new order. Adding to an open order "
@@ -87,7 +87,7 @@ class JobForm(WagtailAdminModelForm):
         # Keep the option when the chosen order was sent after rendering:
         # without it, how_to_send_choice fails as an invalid choice and the
         # message naming the sent order never reaches the screen.
-        if open_orders.exists() or self.chosen_order_already_sent:
+        if open_orders.exists() or self.chosen_order_if_already_sent:
             how_to_send_choices.append((self.EXISTING_ORDER, _("Add to an open order…")))
         else:
             # Hide an empty dropdown
@@ -96,40 +96,40 @@ class JobForm(WagtailAdminModelForm):
         if self.descendant_count:
             # _describe_order gives each order a page count, so the subtree is
             # stated in the same terms.
-            count_pages_in_subtree = self.descendant_count + 1
+            subtree_page_count = self.descendant_count + 1
             self.fields["how_to_send_choice"].help_text = ngettext(
                 "This page and its subtree are %(count)s page.",
                 "This page and its subtree are %(count)s pages.",
-                count_pages_in_subtree,
-            ) % {"count": count_pages_in_subtree}
+                subtree_page_count,
+            ) % {"count": subtree_page_count}
 
         # The "how_to_send_choice" field governs the fields below it, so it
         # should render before them.
         self.order_fields(["enabled", "how_to_send_choice", "new_order_name", "new_order_notes", "order", "due_date"])
 
     @cached_property
-    def adds_a_subtree(self) -> bool:
+    def is_subtree_included(self) -> bool:
         """Whether this submission carries the object's descendants too."""
         # include_subtree belongs to wagtail-localize's form, which posts in
         # the same request without the component prefix.
-        is_subtree_included = forms.CheckboxInput().value_from_datadict(self.data, self.files, "include_subtree")
-        return bool(is_subtree_included) and self.descendant_count > 0
+        subtree_checkbox_value = forms.CheckboxInput().value_from_datadict(self.data, self.files, "include_subtree")
+        return bool(subtree_checkbox_value) and self.descendant_count > 0
 
     @staticmethod
     def _describe_order(order: "Order") -> str:
         page_count = order.page_count  # pyright: ignore[reportAttributeAccessIssue]
-        pages = ngettext("%(count)s page", "%(count)s pages", page_count) % {"count": page_count}
+        page_count_text = ngettext("%(count)s page", "%(count)s pages", page_count) % {"count": page_count}
         # created_by is set to NULL when the account is deleted.
         opened_by = order.created_by.get_username() if order.created_by else gettext("a deleted user")
         return gettext("%(name)s — %(pages)s, opened by %(user)s, %(age)s ago") % {
             "name": order.name,
-            "pages": pages,
+            "pages": page_count_text,
             "user": opened_by,
             "age": timesince(order.created_at),
         }
 
     @staticmethod
-    def _order_name_error(order_name: str) -> str | None:
+    def _get_order_name_error(order_name: str) -> str | None:
         """Why this order cannot be given this name, or None if it can."""
         # Imported here because models.py imports this module.
         from .models import Order
@@ -149,7 +149,7 @@ class JobForm(WagtailAdminModelForm):
         return None
 
     @cached_property
-    def chosen_order_already_sent(self) -> "Order | None":
+    def chosen_order_if_already_sent(self) -> "Order | None":
         """The order that was picked, if it has since been sent to Smartling."""
         # Imported here because models.py imports this module.
         from .models import Order
@@ -166,12 +166,12 @@ class JobForm(WagtailAdminModelForm):
         # Imported here because models.py imports this module.
         from .models import Order
 
-        data = cast(dict[str, Any], super().clean())
-        data["user"] = self.user
+        cleaned_data = cast(dict[str, Any], super().clean())
+        cleaned_data["user"] = self.user
 
-        how_to_send_choice = data.get("how_to_send_choice") or self.SEND_NOW
+        how_to_send_choice = cleaned_data.get("how_to_send_choice") or self.SEND_NOW
 
-        if how_to_send_choice == self.SEND_NOW and self.adds_a_subtree:
+        if how_to_send_choice == self.SEND_NOW and self.is_subtree_included:
             # wagtail-localize submits the descendants from a background task,
             # so sending now would make a separate job for every page beneath
             # this one.
@@ -184,16 +184,16 @@ class JobForm(WagtailAdminModelForm):
                     "subtree."
                 ),
             )
-            return data
+            return cleaned_data
 
         # A field the editor changed is refused when the chosen radio never
         # reads it. Dropping it silently would send a page to Smartling that
         # the editor meant for an order. A prefilled value left untouched stays
         # out of changed_data, so it passes.
         fields_that_should_be_empty_but_are_not = [
-            self.fields[name].label
-            for name in self.FIELDS_THAT_SHOULD_BE_EMPTY[how_to_send_choice]
-            if data.get(name) and name in self.changed_data
+            self.fields[field_name].label
+            for field_name in self.FIELDS_THAT_SHOULD_BE_EMPTY[how_to_send_choice]
+            if cleaned_data.get(field_name) and field_name in self.changed_data
         ]
         if fields_that_should_be_empty_but_are_not:
             self.add_error(
@@ -205,14 +205,14 @@ class JobForm(WagtailAdminModelForm):
                 )
                 % {"fields": ", ".join(f"'{label}'" for label in fields_that_should_be_empty_but_are_not)},
             )
-            return data
+            return cleaned_data
 
-        if how_to_send_choice == self.EXISTING_ORDER and not data.get("order"):
-            if order_already_sent := self.chosen_order_already_sent:
+        if how_to_send_choice == self.EXISTING_ORDER and not cleaned_data.get("order"):
+            if sent_order := self.chosen_order_if_already_sent:
                 # The order was sent between rendering and submitting, so the
                 # order field refused it as an invalid choice.
                 self.errors.pop("order", None)
-                if self.adds_a_subtree:
+                if self.is_subtree_included:
                     # Sending a subtree as its own job is refused, so it is
                     # not advised here.
                     advice = _(
@@ -224,26 +224,26 @@ class JobForm(WagtailAdminModelForm):
                         "%(name)s was sent to Smartling while you were on this page. "
                         "Send this page as its own job, or start a new order."
                     )
-                self.add_error("order", advice % {"name": order_already_sent.name})
+                self.add_error("order", advice % {"name": sent_order.name})
             else:
                 self.add_error("order", _("Choose an order, or start a new one."))
         elif how_to_send_choice == self.NEW_ORDER and not self.has_error("new_order_name"):
-            name = (data.get("new_order_name") or "").strip()
-            if not name:
+            order_name = (cleaned_data.get("new_order_name") or "").strip()
+            if not order_name:
                 self.add_error("new_order_name", _("Give the order a name."))
-            elif name_error := self._order_name_error(name):
+            elif name_error := self._get_order_name_error(order_name):
                 self.add_error("new_order_name", name_error)
             else:
                 # Left unsaved. The order is written as the first page joins
                 # it, so a submission that adds no page leaves no empty order.
-                data["order"] = Order(
-                    name=name,
-                    notes=data.get("new_order_notes") or "",
-                    due_date=data.get("due_date"),
+                cleaned_data["order"] = Order(
+                    name=order_name,
+                    notes=cleaned_data.get("new_order_notes") or "",
+                    due_date=cleaned_data.get("due_date"),
                     created_by=self.user,
                 )
 
-        return data
+        return cleaned_data
 
     def save(self, commit=True):
         obj = super().save(commit=False)
@@ -280,13 +280,13 @@ class ResubmitOrderForm(forms.Form):
                 code="job_name_taken",
             )
 
-        if not job_name_begins_with_prefix(job_name):
+        if not has_job_name_prefix(job_name):
             raise ValidationError(
                 _("Keep the '%(prefix)s ' that every job from here carries.")
                 % {"prefix": smartling_settings.JOB_NAME_PREFIX},
                 code="missing_prefix",
             )
-        order_name = name_without_job_prefix(job_name)
+        order_name = get_name_without_job_prefix(job_name)
 
         # An order's first send is named after the order, so taking that name
         # here would leave _clean_name_unique refusing to save that order.

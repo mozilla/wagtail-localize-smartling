@@ -290,7 +290,7 @@ class SmartlingSubmitTranslationMixin(SubmitTranslationView if TYPE_CHECKING els
         raise NotImplementedError
 
     def get_success_message(self, locales):
-        order = self._order_joined()
+        order = self._get_joined_order()
         if order is None:
             return super().get_success_message(locales)  # pyright: ignore[reportAttributeAccessIssue]
 
@@ -305,7 +305,7 @@ class SmartlingSubmitTranslationMixin(SubmitTranslationView if TYPE_CHECKING els
             gettext("Review and send the order."),
         )
 
-    def _order_joined(self) -> Order | None:
+    def _get_joined_order(self) -> Order | None:
         """The order this object was just added to, or None if it was not."""
         for component, _instance, form in self.components.components:
             if component["model"] is not Job:
@@ -323,8 +323,8 @@ class SmartlingSubmitTranslationMixin(SubmitTranslationView if TYPE_CHECKING els
 
         # An order that already existed needs the check too. A submission with
         # nothing to translate adds no page to it.
-        source = TranslationSource.objects.get_for_instance_or_none(self.object)  # pyright: ignore[reportAttributeAccessIssue]
-        if source is None or not order.order_items.filter(translation_source=source).exists():
+        translation_source = TranslationSource.objects.get_for_instance_or_none(self.object)  # pyright: ignore[reportAttributeAccessIssue]
+        if translation_source is None or not order.order_items.filter(translation_source=translation_source).exists():
             return None
         return order
 
