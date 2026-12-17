@@ -455,23 +455,22 @@ def _get_next_action_for_file(*, batch_status: str, batch_item_status: str | Non
     Return what a resumed push should do about one file, given what the batch says.
 
     A batch_item_status of None means the batch has no record of the file at all.
-    A completed batch decides the answer before a FAILED status does, so a file
-    Smartling rejected is sent again rather than reported unusable.
     """
     if batch_item_status in BATCH_ITEM_STATUSES_THAT_LANDED:
         # The file reached Smartling and our record of the upload was lost.
         return FileAction.RECORD_IT_AS_SENT
+    if batch_item_status == BATCH_ITEM_STATUS_FAILED:
+        # Smartling has the bytes, cannot read them, and will not take them
+        # again. This check happens before checking the batch's status, to avoid
+        # sending an unreadable file again.
+        return FileAction.REPORT_IT_UNUSABLE
     if batch_status == BATCH_STATUS_COMPLETED:
-        # Nothing a finished batch holds will progress any further, so whatever
-        # it did not deliver needs a batch of its own.
+        # Nothing a finished batch holds will progress any further, so a file it
+        # neither delivered nor rejected needs a batch of its own.
         return FileAction.SEND_IT_IN_A_BATCH
     if batch_item_status is None:
         # Declared when the batch was created, but never sent.
         return FileAction.SEND_IT_IN_A_BATCH
-    if batch_item_status == BATCH_ITEM_STATUS_FAILED:
-        # Smartling has the bytes, cannot read them, and will not take them
-        # again. Sending the same file to a new batch would only hide that.
-        return FileAction.REPORT_IT_UNUSABLE
     if batch_item_status == BATCH_ITEM_STATUS_CANCELED:
         # A cancelled file lets the batch finish, and a later sweep sends the
         # file in a new batch.

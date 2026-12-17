@@ -1090,14 +1090,25 @@ class TestAPushResumesTheBatchItOpened:
         assert not job.push_is_incomplete
         assert job.consecutive_sync_failures == 0
 
-    def test_a_file_that_failed_inside_a_live_batch_blocks_the_job(
-        self, root_page, smartling_get_batch_status, responses
+    @pytest.mark.parametrize(
+        "batch_status",
+        ["ADDING_FILES", "COMPLETED"],
+        ids=["the batch is still taking files", "the batch has completed"],
+    )
+    def test_a_file_that_failed_blocks_the_job_whatever_the_batch_is_doing(
+        self, batch_status, root_page, smartling_get_batch_status, responses
     ):
+        """
+        Smartling will not take the same bytes again, so a new batch for them would only hide the failure.
+
+        Blocking is what offers the editor a new job, which is the only way
+        these translations can still be had.
+        """
         job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
         pending = job.files.get()
         smartling_get_batch_status(
             batch_uid=EARLIER_BATCH_UID,
-            status="ADDING_FILES",
+            status=batch_status,
             files=[
                 {
                     "fileUri": client.get_file_uri_for_job_file(job_file=pending),
@@ -1111,8 +1122,45 @@ class TestAPushResumesTheBatchItOpened:
             sync_job(job.pk)
 
         job.refresh_from_db()
+        pending.refresh_from_db()
         assert job.sync_blocked
         assert job.consecutive_sync_failures == 1
+        assert job.needs_a_new_job
+        assert job.batch_uid == EARLIER_BATCH_UID
+        assert pending.file_uri == ""
+        assert get_batch_uploads_from_responses(responses) == []
+
+    def test_a_file_that_failed_in_a_completed_batch_leaves_its_unsent_siblings_unsent(
+        self, root_page, smartling_get_batch_status, responses
+    ):
+        """
+        The job blocks here, so a file sent now would join a job that is never pushed again.
+
+        A completed batch would otherwise send on every file it has no record
+        of, and the second file is one of those.
+        """
+        job = two_file_job(root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
+        failed, never_sent = job.files.all()
+        smartling_get_batch_status(
+            batch_uid=EARLIER_BATCH_UID,
+            status="COMPLETED",
+            files=[
+                {
+                    "fileUri": client.get_file_uri_for_job_file(job_file=failed),
+                    "status": "FAILED",
+                    "errors": "could not parse",
+                }
+            ],
+        )
+
+        with pytest.raises(SyncJobException):
+            sync_job(job.pk)
+
+        job.refresh_from_db()
+        never_sent.refresh_from_db()
+        assert job.sync_blocked
+        assert never_sent.file_uri == ""
+        assert job.batch_uid == EARLIER_BATCH_UID
         assert get_batch_uploads_from_responses(responses) == []
 
     def test_a_file_that_failed_does_not_cost_the_job_the_files_that_landed(
@@ -1155,8 +1203,8 @@ class TestWhatTheBatchSaysAboutEachFileOfAResumedPush:
     Every pair of batch status and batch item status a resumed push can meet.
 
     While the batch can still take files, the push waits for a batch item status
-    this code does not list. Once the batch has completed, the file goes in a
-    new batch instead.
+    this code does not list. Once the batch has completed, a file in that status
+    goes in a new batch instead.
     """
 
     @pytest.mark.parametrize("batch_status", ["DRAFT", "ADDING_FILES", "EXECUTING"])
@@ -1185,18 +1233,20 @@ class TestWhatTheBatchSaysAboutEachFileOfAResumedPush:
             ("UPLOADED", FileAction.RECORD_IT_AS_SENT),
             ("PROCESSING", FileAction.RECORD_IT_AS_SENT),
             ("COMPLETED", FileAction.RECORD_IT_AS_SENT),
-            ("FAILED", FileAction.SEND_IT_IN_A_BATCH),
+            ("FAILED", FileAction.REPORT_IT_UNUSABLE),
             ("CANCELED", FileAction.SEND_IT_IN_A_BATCH),
             ("UPLOADING", FileAction.SEND_IT_IN_A_BATCH),
             ("A_STATUS_SMARTLING_ADDED_LATER", FileAction.SEND_IT_IN_A_BATCH),
         ],
     )
-    def test_a_completed_batch_sends_on_everything_it_did_not_deliver(self, batch_item_status, expected_action):
+    def test_a_completed_batch_sends_on_what_it_did_not_deliver_but_did_not_reject(
+        self, batch_item_status, expected_action
+    ):
         """
-        A finished batch moves no further, so every file it did not deliver needs a batch of its own.
+        A finished batch moves no further, so a file it did not deliver but did not reject needs its own batch.
 
-        A file Smartling marked FAILED is sent again, rather than reported
-        unusable, because the completed-batch check comes before the FAILED check.
+        A file Smartling marked FAILED is reported unusable, the same as in a
+        batch that is still running.
         """
         action = _get_next_action_for_file(batch_status="COMPLETED", batch_item_status=batch_item_status)
 
