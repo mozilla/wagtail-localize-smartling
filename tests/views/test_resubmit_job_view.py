@@ -23,6 +23,7 @@ from tests.factories import (
     OrderFactory,
     block_job_mid_push,
     cancel_at_smartling,
+    submit_order_of_existing_pages,
     submit_order_of_pages,
 )
 from tests.views.helpers import get_form_errors, reported_message_levels, reported_messages, resubmit_url
@@ -356,6 +357,23 @@ def test_a_send_whose_pages_the_replacement_took_over_cannot_be_sent_again(
     assert "nothing left to send" in reported_messages(response)
     assert old_job.get_resend_scope().to_send_again == []
     assert order.jobs.count() == 2
+
+
+def test_a_send_whose_page_another_order_took_over_cannot_be_sent_again(
+    client, superuser, root_page, smartling_project
+):
+    """A second order already carries this page, so resending would pay Smartling to translate it twice."""
+    order = submit_order_of_pages(root_page, superuser)
+    cancelled_job = order.jobs.get()
+    cancel_at_smartling(cancelled_job)
+    submit_order_of_existing_pages([order.order_items.get().translation_source], superuser)
+    client.force_login(superuser)
+
+    response = client.post(resubmit_url(cancelled_job), {"job_name": "Third attempt"})
+
+    assertRedirects(response, ORDERS_INDEX)
+    assert "nothing left to send" in reported_messages(response)
+    assert order.jobs.count() == 1
 
 
 def test_a_resend_leaves_behind_only_the_pages_the_later_send_took(client, superuser, root_page, smartling_project):
