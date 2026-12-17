@@ -14,10 +14,9 @@ from bs4 import BeautifulSoup
 from django.contrib.auth.models import User
 from django.forms.utils import ErrorDict
 from django.http import HttpResponse
-from django.urls import reverse
 from django.utils import timezone
 from pytest_mock import MockerFixture
-from wagtail.models import Locale, Page, TranslatableMixin
+from wagtail.models import Page
 from wagtail_localize.views import submit_translations
 
 from wagtail_localize_smartling import models as wls_models
@@ -25,20 +24,15 @@ from wagtail_localize_smartling.forms import JobForm
 
 from testapp.factories import InfoPageFactory, TranslationSourceFactory
 from tests.factories import JobFactory, OrderFactory, OrderItemFactory
+from tests.helpers import COMPONENT_PREFIX, build_submit_data, get_submit_url
 
 
 pytestmark = pytest.mark.django_db
-
-COMPONENT_PREFIX = f"component-{wls_models.Job._meta.db_table}"
 
 
 @pytest.fixture()
 def page(root_page):
     return InfoPageFactory(parent=root_page, title="Component test page")
-
-
-def get_submit_url(page: Page) -> str:
-    return reverse("wagtail_localize:submit_page_translation", kwargs={"page_id": page.pk})
 
 
 def get_response_text(response: HttpResponse) -> str:
@@ -100,22 +94,6 @@ def capture_enqueued_subtree_tasks(mocker: MockerFixture) -> list[Callable[[], A
         side_effect=lambda func, args, kwargs: held_subtree_tasks.append(lambda: func(*args, **kwargs)),
     )
     return held_subtree_tasks
-
-
-def build_submit_data(
-    source_object: TranslatableMixin, include_subtree: bool = False, **component_fields
-) -> dict[str, Any]:
-    data = {
-        "locales": list(Locale.objects.exclude(pk=source_object.locale_id).values_list("pk", flat=True)),
-        f"{COMPONENT_PREFIX}-enabled": True,
-        f"{COMPONENT_PREFIX}-due_date": "",
-    }
-    if include_subtree:
-        # include_subtree belongs to wagtail-localize's form, which posts in
-        # the same request without the component prefix.
-        data["include_subtree"] = "on"
-    data.update({f"{COMPONENT_PREFIX}-{name}": value for name, value in component_fields.items()})
-    return data
 
 
 def test_send_now_is_the_default_and_creates_a_job(client, page, superuser, smartling_project):

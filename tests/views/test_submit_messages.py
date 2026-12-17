@@ -5,7 +5,6 @@ for the submit URLs that lead to the views rendering it.
 """
 
 from html import unescape
-from typing import Any
 
 import pytest
 
@@ -13,7 +12,7 @@ from bs4 import BeautifulSoup
 from django.contrib.auth.models import Group, Permission
 from django.http import HttpResponse
 from django.urls import resolve, reverse
-from wagtail.models import GroupPagePermission, Locale, Page, TranslatableMixin
+from wagtail.models import GroupPagePermission
 
 from wagtail_localize_smartling import models as wls_models
 from wagtail_localize_smartling.views import (
@@ -23,11 +22,10 @@ from wagtail_localize_smartling.views import (
 
 from testapp.factories import InfoPageFactory, InfoSnippetFactory, UserFactory
 from tests.factories import OrderFactory
+from tests.helpers import COMPONENT_PREFIX, build_submit_data, get_submit_url
 
 
 pytestmark = pytest.mark.django_db
-
-COMPONENT_PREFIX = f"component-{wls_models.Job._meta.db_table}"
 
 
 @pytest.fixture()
@@ -53,20 +51,6 @@ def submitter_user(root_page):
     )
     user.groups.add(group)
     return user
-
-
-def get_submit_url(page: Page) -> str:
-    return reverse("wagtail_localize:submit_page_translation", kwargs={"page_id": page.pk})
-
-
-def build_submit_data(source_object: TranslatableMixin, **component_fields) -> dict[str, Any]:
-    data = {
-        "locales": list(Locale.objects.exclude(pk=source_object.locale_id).values_list("pk", flat=True)),
-        f"{COMPONENT_PREFIX}-enabled": True,
-        f"{COMPONENT_PREFIX}-due_date": "",
-    }
-    data.update({f"{COMPONENT_PREFIX}-{name}": value for name, value in component_fields.items()})
-    return data
 
 
 def get_messages_markup(response: HttpResponse) -> str:
