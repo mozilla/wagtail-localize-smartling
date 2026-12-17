@@ -817,12 +817,17 @@ class TestAPushResumesTheBatchItOpened:
 
     @pytest.mark.parametrize(
         "batch_item_status",
-        ["UPLOADING", "ATTACHING"],
-        ids=["the batch is still reading the file", "a status this code does not list"],
+        ["UPLOADING", "A_STATUS_SMARTLING_ADDED_LATER", "CANCELED"],
+        ids=[
+            "the batch is still reading the file",
+            "a status this code does not list",
+            "the batch was told not to expect the file",
+        ],
     )
-    def test_a_file_the_batch_has_not_finished_with_is_left_for_the_next_sweep(
+    def test_a_file_the_push_can_only_wait_for_is_left_for_a_later_sweep(
         self, batch_item_status, root_page, smartling_get_batch_status, responses
     ):
+        """The file is not sent now, not recorded as sent, and the push it belongs to has not failed."""
         job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
         pending = job.files.get()
         smartling_get_batch_status(
@@ -837,11 +842,14 @@ class TestAPushResumesTheBatchItOpened:
             ],
         )
 
-        _initial_sync(job)
+        sync_job(job.pk)
 
+        job.refresh_from_db()
         pending.refresh_from_db()
         assert pending.file_uri == ""
         assert get_batch_uploads_from_responses(responses) == []
+        assert not job.sync_blocked
+        assert job.consecutive_sync_failures == 0
 
     def test_a_file_a_completed_batch_never_received_goes_into_a_new_batch(
         self, root_page, smartling_get_batch_status, smartling_create_batch_for_job, responses, settings
@@ -911,33 +919,6 @@ class TestAPushResumesTheBatchItOpened:
         assert get_batch_uploads_from_responses(responses) == []
         assert job.consecutive_sync_failures == 0
         assert not job.sync_blocked
-
-    def test_a_file_cancelled_inside_a_live_batch_waits_for_the_batch_to_finish(
-        self, root_page, smartling_get_batch_status, responses
-    ):
-        """A file cancelled in Smartling is left to wait, and the push it belongs to has not failed."""
-        job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
-        pending = job.files.get()
-        smartling_get_batch_status(
-            batch_uid=EARLIER_BATCH_UID,
-            status="ADDING_FILES",
-            files=[
-                {
-                    "fileUri": client.get_file_uri_for_job_file(job_file=pending),
-                    "status": "CANCELED",
-                    "errors": "",
-                }
-            ],
-        )
-
-        sync_job(job.pk)
-
-        job.refresh_from_db()
-        pending.refresh_from_db()
-        assert not job.sync_blocked
-        assert job.consecutive_sync_failures == 0
-        assert pending.file_uri == ""
-        assert get_batch_uploads_from_responses(responses) == []
 
     def test_visual_context_waits_until_every_file_has_been_sent(self, root_page, smartling_get_batch_status):
         job = two_file_job(root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
