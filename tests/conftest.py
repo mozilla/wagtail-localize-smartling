@@ -109,10 +109,6 @@ def smartling_reporter():
     return user
 
 
-# Tells a specific Smartling error apart from "the test did not care".
-UNSPECIFIED = object()
-
-
 @pytest.fixture()
 def smartling_auth(responses):
     # Mock API response for authentication
@@ -309,14 +305,25 @@ def smartling_create_batch_for_job__error_response(responses, settings, smartlin
     )
 
 
+# Tells "no updated date given" apart from an explicit None, which leaves the
+# date out of the response.
+UPDATED_DATE_NOT_GIVEN = object()
+
+
 @pytest.fixture()
 def smartling_get_batch_status(responses, settings, smartling_auth):
     # Mock API request for reading a batch's status and its per-file items
     project_id = settings.WAGTAIL_LOCALIZE_SMARTLING["PROJECT_ID"]
 
-    def register_batch_status(*, batch_uid, status, files=None, updated_date=UNSPECIFIED):
+    def add_batch_status_response(
+        *,
+        batch_uid: str,
+        status: str,
+        files: list[dict] | None = None,
+        updated_date=UPDATED_DATE_NOT_GIVEN,
+    ) -> None:
         # A batch that changed just now is the ordinary case.
-        if updated_date is UNSPECIFIED:
+        if updated_date is UPDATED_DATE_NOT_GIVEN:
             updated_date = timezone.now()
         data = {"status": status}
         if files is not None:
@@ -329,7 +336,7 @@ def smartling_get_batch_status(responses, settings, smartling_auth):
             body=json.dumps({"response": {"code": "SUCCESS", "data": data}}),
         )
 
-    return register_batch_status
+    return add_batch_status_response
 
 
 @pytest.fixture()
@@ -337,7 +344,7 @@ def smartling_get_batch_status__not_found(responses, settings, smartling_auth):
     # Mock API request for a batch Smartling no longer has
     project_id = settings.WAGTAIL_LOCALIZE_SMARTLING["PROJECT_ID"]
 
-    def register_missing_batch(*, batch_uid):
+    def add_missing_batch_response(*, batch_uid: str) -> None:
         responses.add(
             method="GET",
             url=f"https://api.smartling.com/job-batches-api/v2/projects/{quote(project_id)}/batches/{batch_uid}",
@@ -357,7 +364,7 @@ def smartling_get_batch_status__not_found(responses, settings, smartling_auth):
             status=404,
         )
 
-    return register_missing_batch
+    return add_missing_batch_response
 
 
 @pytest.fixture()

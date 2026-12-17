@@ -16,6 +16,7 @@ from wagtail_localize_smartling.api.types import JobStatus
 
 from testapp.factories import InfoPageFactory, UserFactory
 from tests.factories import JobFactory, OrderFactory
+from tests.views.helpers import resubmit_url
 
 
 pytestmark = pytest.mark.django_db
@@ -31,10 +32,6 @@ def edit_url(order) -> str:
 
 def delete_url(order) -> str:
     return reverse("wagtail_localize_smartling_jobs:delete", args=(order.pk,))
-
-
-def resubmit_url(job) -> str:
-    return reverse("wagtail_localize_smartling_retry_job", args=(job.pk,))
 
 
 def text_of(content: str, selector: str) -> str:
@@ -191,7 +188,7 @@ def test_a_send_blocked_before_smartling_saw_it_is_not_reported_as_unsynced(clie
     assert "Submission failed" in content
     assert "duplicate job name" in content
     assert "View job in Smartling" not in content
-    # Nothing reached Smartling, so there is a link to resubmit the job.
+    # Nothing reached Smartling, so the whole send is still outstanding.
     assert resubmit_url(job) in content
 
 
@@ -439,7 +436,8 @@ def test_a_draft_does_not_report_a_landed_count(client, superuser, root_page):
 def test_a_send_whose_locales_all_landed_does_not_offer_resubmit(client, superuser, root_page):
     page = InfoPageFactory(parent=root_page, title="Firefox release notes")
     order, cancelled = submitted_order_with_one_page(page, superuser, status=JobStatus.CANCELLED)
-    # The cancelled job is imported, but it remains in a cancelled state.
+    # Translations can land before the cancellation, so a cancelled send can
+    # still have nothing left to resubmit.
     cancelled.job_translations.update(imported_at=timezone.now())
     client.force_login(superuser)
 

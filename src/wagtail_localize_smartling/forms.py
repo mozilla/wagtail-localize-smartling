@@ -11,7 +11,7 @@ from wagtail.admin.forms import WagtailAdminModelForm
 from wagtail.models import Page
 
 from .settings import settings as smartling_settings
-from .utils import job_name_begins_with_prefix, name_without_job_prefix
+from .utils import job_name_begins_with_prefix, max_job_name_length, name_without_job_prefix
 
 
 if TYPE_CHECKING:
@@ -266,17 +266,13 @@ class ResubmitOrderForm(forms.Form):
     """Names the Smartling job that resending an order will create."""
 
     def __init__(self, *args, order, **kwargs):
-        # Imported here because models.py imports this module.
-        from .models import Job
-
         kwargs.setdefault("initial", {"job_name": order.suggested_job_name()})
         super().__init__(*args, **kwargs)
         self.order = order
         self.fields["job_name"] = forms.CharField(
             label=_("Job name"),
             help_text=_("Smartling refuses a name one of its jobs already has."),
-            # The name is stored as the job's own, so it cannot outgrow it.
-            max_length=Job._meta.get_field("name").max_length,  # pyright: ignore[reportAttributeAccessIssue]
+            max_length=max_job_name_length(),
         )
 
     def clean_job_name(self) -> str:
@@ -288,18 +284,24 @@ class ResubmitOrderForm(forms.Form):
         # background task, which a user won't see.
         if Job.name_is_taken(job_name):
             raise ValidationError(
-                _("A Smartling job is already called '%(name)s'. Pick another name.") % {"name": job_name}
+                _("A Smartling job is already called '%(name)s'. Pick another name.") % {"name": job_name},
+                code="job_name_taken",
             )
 
         if not job_name_begins_with_prefix(job_name):
             raise ValidationError(
                 _("Keep the '%(prefix)s ' that every job from here carries.")
-                % {"prefix": smartling_settings.JOB_NAME_PREFIX}
+                % {"prefix": smartling_settings.JOB_NAME_PREFIX},
+                code="missing_prefix",
             )
         order_name = name_without_job_prefix(job_name)
 
-        # Any other order's name is refused.
+        # An order's first send is named after the order, so taking that name
+        # here would leave _clean_name_unique refusing to save that order.
         if Order.objects.exclude(pk=self.order.pk).filter(name__iexact=order_name).exists():
-            raise ValidationError(_("An order is already called '%(name)s'. Pick another name.") % {"name": order_name})
+            raise ValidationError(
+                _("An order is already called '%(name)s'. Pick another name.") % {"name": order_name},
+                code="order_name_taken",
+            )
 
         return job_name

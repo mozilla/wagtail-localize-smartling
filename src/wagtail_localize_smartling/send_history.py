@@ -8,11 +8,11 @@ from django.db.models import Count
 from django.urls import reverse
 from django.utils.functional import Promise
 from django.utils.translation import gettext_lazy as _
-from wagtail.permission_policies import ModelPermissionPolicy
 
 from .api.types import JobStatus
 from .constants import UNTRANSLATED_STATUSES
 from .models import Job
+from .permissions import job_permission_policy
 from .utils import format_smartling_job_url
 
 
@@ -62,7 +62,7 @@ class SendRow:
     @property
     def can_be_resubmitted(self) -> bool:
         """Whether this send's translations can still arrive under a new job."""
-        return self.job.needs_a_new_job and bool(self.job.translations_a_new_job_must_carry())
+        return self.job.needs_a_new_job and bool(self.job.get_resend_scope().to_send_again)
 
     @property
     def resubmit_url(self) -> str:
@@ -73,7 +73,7 @@ class SendRow:
 
 def build_send_history(order: "Order", user) -> list[SendRow]:
     """Every send of this order, newest first, as `user` is allowed to see it."""
-    viewer_may_resubmit = ModelPermissionPolicy(Job).user_has_permission(user, "view")
+    viewer_may_resubmit = job_permission_policy.user_has_permission(user, "view")
     jobs = list(
         order.jobs.select_related("project", "user")
         # A failed send reads its files, to say whether it got everything it
@@ -94,6 +94,8 @@ def build_send_history(order: "Order", user) -> list[SendRow]:
             job=job,
             file_count=job.file_count,  # pyright: ignore[reportAttributeAccessIssue]
             locale_count=job.locale_count,  # pyright: ignore[reportAttributeAccessIssue]
+            # The resubmit view requires the "view" permission, so we use that
+            # here, and avoid giving the user a link that the user can not view.
             viewer_may_resubmit=viewer_may_resubmit,
         )
         for job in jobs

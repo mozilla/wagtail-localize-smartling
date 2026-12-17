@@ -5,7 +5,7 @@ import uuid
 from collections.abc import Iterable
 from datetime import datetime
 from functools import lru_cache
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from django.conf import settings
 from django.contrib.auth.models import AbstractBaseUser
@@ -219,8 +219,8 @@ class OrderState(models.TextChoices):
     CANCELLED = "cancelled", _("Cancelled")
 
 
-# The states that say an order's last send produced nothing: the
-# job was cancelled or deleted at Smartling, or gave up before it got there.
+# The states where the latest send stalled: it was cancelled or deleted at
+# Smartling, or was blocked on its way out.
 ORDER_STATES_NEEDING_ATTENTION = (OrderState.FAILED, OrderState.CANCELLED)
 
 
@@ -654,6 +654,19 @@ class OrderItem(models.Model):
         return f"{self.translation_source} in {self.order}"
 
 
+class ResendScope(NamedTuple):
+    """
+    What a new job for one send would carry, and the pages it would leave behind.
+
+    The three lists are disjoint. Every page the send has not got back appears
+    in exactly one of them.
+    """
+
+    to_send_again: list[Translation]
+    still_with_translators: list[TranslationSource]
+    taken_over_by_a_later_send: list[TranslationSource]
+
+
 @register_translation_component(
     required=smartling_settings.REQUIRED,
     heading=_("Mark translation for Smartling processing"),
@@ -666,7 +679,7 @@ class Job(SyncedModel):
     Translation objects in Wagtail.
     """
 
-    RESUBMIT_SCOPE_PREFETCH = ("files", "job_translations__translation", "order__jobs__job_translations")
+    RESUBMIT_SCOPE_PREFETCH = ("files", "job_translations__translation__source", "order__jobs__job_translations")
 
     # wagtail-localize fields
 
@@ -860,69 +873,55 @@ class Job(SyncedModel):
         job_files = JobFile.objects.filter(job=OuterRef("pk"))
         return Q(translation_job_uid="") | ~Q(Exists(job_files)) | Q(Exists(job_files.filter(file_uri="")))
 
-    def pending_translations(self) -> "QuerySet[Translation]":
-        """The translations this job was given that are still wanted and still missing."""
-        return Translation.objects.filter(
-            pk__in=self.job_translations.filter(imported_at__isnull=True).values("translation"),
-            enabled=True,
-        )
-
-    def pages_still_with_translators(self) -> "QuerySet[TranslationSource]":
-        if self.status in UNTRANSLATED_STATUSES:
-            return TranslationSource.objects.none()
-        return TranslationSource.objects.filter(
-            pk__in=self.files.exclude(file_uri="").values("translation_source")
-        ).filter(pk__in=self.pending_translations().values("source"))
-
-    def translations_to_send_again(self) -> "QuerySet[Translation]":
-        return self.pending_translations().exclude(source__in=self.pages_still_with_translators())
-
-    def _jobs_after_this_one(self) -> "QuerySet[Job]":
-        """The sends of this Order that came after this one."""
-        if self.order_id is None:
-            return Job.objects.none()
-        return Job.objects.filter(order=self.order_id, pk__gt=self.pk)
-
-    def pages_a_later_send_carries(self) -> "QuerySet[TranslationSource]":
-        """The pages a later send of this Order has since taken on."""
-        return TranslationSource.objects.filter(
-            pk__in=JobTranslation.objects.filter(job__in=self._jobs_after_this_one()).values("translation__source")
-        )
-
-    def translations_a_new_job_must_carry(self) -> list[Translation]:
+    def get_resend_scope(self) -> ResendScope:
         """
-        What is outstanding on this send and on no later one.
+        Sort what this send never got back into what a new job carries and what it does not.
 
-        A Job that successfully submitted a page and failed to send another
-        page, that was later resumitted (as a new Job) can still hold a page,
-        because the resumission Job sends only the failed page.
+        A resubmission carries only the pages that failed, so a later send
+        existing does not mean this one has nothing left.
         """
+        # Walks rows, rather than filtering in the database, so that the send
+        # history, which asks this of every job it lists, does not query the
+        # database for each row.
         later_sends = [job for job in self.order.jobs.all() if job.pk > self.pk] if self.order_id else []
-        carried_later = {
+        translations_a_later_send_carries = {
             job_translation.translation_id for job in later_sends for job_translation in job.job_translations.all()
         }
-        still_with_translators = (
+        # A job that never reached translators holds no page at Smartling,
+        # whatever its files say they uploaded.
+        uploaded_pages = (
             set()
             if self.status in UNTRANSLATED_STATUSES
             else {job_file.translation_source_id for job_file in self.files.all() if job_file.file_uri}
         )
-        # Walks rows rather than filtering in the database, to take advantage of
-        # prefetches.
-        return [
-            job_translation.translation
-            for job_translation in self.job_translations.all()
-            if job_translation.imported_at is None
-            and job_translation.translation.enabled
-            and job_translation.translation.source_id not in still_with_translators
-            and job_translation.translation_id not in carried_later
-        ]
 
-    def pages_a_later_send_took_over(self) -> list[TranslationSource]:
-        sources_to_send = {
+        to_send_again: list[Translation] = []
+        still_with_translators: dict[int, TranslationSource] = {}
+        taken_over: dict[int, TranslationSource] = {}
+        for job_translation in self.job_translations.all():
+            translation = job_translation.translation
+            if job_translation.imported_at is not None or not translation.enabled:
+                continue
+            source_id = translation.source_id  # pyright: ignore[reportAttributeAccessIssue]
+            if source_id in uploaded_pages:
+                still_with_translators[source_id] = translation.source
+            elif job_translation.translation_id in translations_a_later_send_carries:
+                taken_over[source_id] = translation.source
+            else:
+                to_send_again.append(translation)
+
+        # A page is still sent when a later send took only some of its locales.
+        pages_being_sent = {
             translation.source_id  # pyright: ignore[reportAttributeAccessIssue]
-            for translation in self.translations_a_new_job_must_carry()
+            for translation in to_send_again
         }
-        return [source for source in self.pages_a_later_send_carries() if source.pk not in sources_to_send]
+        return ResendScope(
+            to_send_again=to_send_again,
+            still_with_translators=list(still_with_translators.values()),
+            taken_over_by_a_later_send=[
+                source for source_id, source in taken_over.items() if source_id not in pages_being_sent
+            ],
+        )
 
     @property
     def needs_a_new_job(self) -> bool:

@@ -30,7 +30,15 @@ from testapp.factories import (
     UserFactory,
 )
 from testapp.settings import job_description_callback
-from tests.factories import JobFactory, OrderFactory, OrderItemFactory, ProjectFactory
+from tests.factories import (
+    JobFactory,
+    OrderFactory,
+    OrderItemFactory,
+    ProjectFactory,
+    block_job_mid_push,
+    cancel_at_smartling,
+    submit_order_of_pages,
+)
 
 
 pytestmark = pytest.mark.django_db
@@ -333,8 +341,8 @@ def test_get_or_create_adds_locales_to_unsynced_job(smartling_project, root_page
     assert Job.objects.count() == 1
     job.refresh_from_db()
     assert job.translations.count() == 2
-    # A job's files are fixed when it is created. A push that resumes relies on
-    # that: it asks Smartling only about the files its batch already declared.
+    # Adding a locale adds no file, so a resumed push still asks Smartling only
+    # about the files its batch declared.
     assert job.files.count() == 1
     assert set(job.translations.all()) == {fr_translation, de_translation}
 
@@ -1734,3 +1742,48 @@ def test_submitting_an_order_whose_name_a_job_took_is_sent_under_a_free_name(
     job = order.submit(user=superuser)
 
     assert job.name == "www.firefox.com WNP 157-2"
+
+
+def test_get_resend_scope_reads_job_resubmit_scope_prefetch(
+    superuser, root_page, smartling_project, django_assert_num_queries
+):
+    """All the db queries Job.get_resend_scope() needs can be prefetched in Job.RESUBMIT_SCOPE_PREFETCH."""
+    order = submit_order_of_pages(root_page, superuser, page_count=2)
+    block_job_mid_push(order.jobs.get())
+    job = Job.objects.prefetch_related(*Job.RESUBMIT_SCOPE_PREFETCH).get(pk=order.jobs.get().pk)
+
+    with django_assert_num_queries(0):
+        scope = job.get_resend_scope()
+
+    assert scope.still_with_translators != []
+    assert scope.to_send_again != []
+
+
+def test_a_later_send_that_took_one_page_leaves_the_other_to_this_send(superuser, root_page, smartling_project):
+    order = submit_order_of_pages(root_page, superuser, page_count=2)
+    job = order.jobs.get()
+    cancel_at_smartling(job)
+    taken_page, stranded_page = (item.translation_source for item in order.order_items.order_by("pk"))
+    order.submit(
+        user=superuser,
+        job_name="Second attempt",
+        items=order.order_items.filter(translation_source=taken_page),
+        translations=Translation.objects.filter(source=taken_page),
+    )
+
+    scope = job.get_resend_scope()
+
+    assert scope.taken_over_by_a_later_send == [taken_page]
+    assert {translation.source_id for translation in scope.to_send_again} == {stranded_page.pk}
+    assert scope.still_with_translators == []
+
+
+def test_a_half_pushed_job_leaves_only_the_stranded_page_for_its_replacement(superuser, root_page, smartling_project):
+    order = submit_order_of_pages(root_page, superuser, page_count=2)
+    job = order.jobs.get()
+    uploaded, stranded = block_job_mid_push(job)
+
+    scope = job.get_resend_scope()
+
+    assert scope.still_with_translators == [uploaded.translation_source]
+    assert {translation.source_id for translation in scope.to_send_again} == {stranded.translation_source_id}
