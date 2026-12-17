@@ -3,18 +3,25 @@ Tests for the choice between sending a page to Smartling now and collecting it
 into an order, offered on wagtail-localize's submit-for-translation form.
 """
 
+from collections.abc import Callable
 from datetime import timedelta
 from html import unescape
+from typing import Any
 
 import pytest
 
 from bs4 import BeautifulSoup
+from django.contrib.auth.models import User
+from django.forms.utils import ErrorDict
+from django.http import HttpResponse
 from django.urls import reverse
 from django.utils import timezone
-from wagtail.models import Locale
+from pytest_mock import MockerFixture
+from wagtail.models import Locale, Page, TranslatableMixin
 from wagtail_localize.views import submit_translations
 
 from wagtail_localize_smartling import models as wls_models
+from wagtail_localize_smartling.forms import JobForm
 
 from testapp.factories import InfoPageFactory, TranslationSourceFactory
 from tests.factories import JobFactory, OrderFactory, OrderItemFactory
@@ -30,60 +37,76 @@ def page(root_page):
     return InfoPageFactory(parent=root_page, title="Component test page")
 
 
-def submit_url(page):
+def get_submit_url(page: Page) -> str:
     return reverse("wagtail_localize:submit_page_translation", kwargs={"page_id": page.pk})
 
 
-def page_text(response):
-    """The re-rendered submit page, with escaped characters back as an editor sees them."""
+def get_response_text(response: HttpResponse) -> str:
+    """The submit page's text, with escaped characters back as an editor reads them."""
     return unescape(response.content.decode())
 
 
-def component_form(response):
+def get_component_form(response: HttpResponse) -> JobForm:
     """The Smartling component's form, as the submit page rendered it."""
-    return response.context["components"].components[0][2]
+    _component, _component_instance, smartling_form = response.context["components"].components[0]
+    return smartling_form
 
 
-def component_form_errors(response):
+def get_component_form_errors(response: HttpResponse) -> ErrorDict:
     """The errors on the Smartling component's form, from a page re-rendered after a refusal."""
-    return component_form(response).errors
+    return get_component_form(response).errors
 
 
-def orders_in_open_orders_dropdown(response):
-    """The orders offered in the submit page's "Open order" dropdown."""
+def get_how_to_send_labels(response: HttpResponse) -> list[str]:
+    """The labels of the "How to send this" radios, in the order they render."""
     soup = BeautifulSoup(response.content.decode(), "html.parser")
-    options = soup.select(f'select[name="{COMPONENT_PREFIX}-order"] option')
-    return [option.get_text(strip=True) for option in options]
+    labels = soup.select(f'label:has(> input[name="{COMPONENT_PREFIX}-how_to_send_choice"])')
+    return [" ".join(label.get_text().split()) for label in labels]
 
 
-def add_children(page, count):
+def get_open_order_labels(response: HttpResponse) -> list[str]:
+    """The orders offered in the submit page's "Open order" dropdown, as an editor reads them."""
+    soup = BeautifulSoup(response.content.decode(), "html.parser")
+    options = soup.select(f'select[name="{COMPONENT_PREFIX}-order"] option[value]:not([value=""])')
+    return [" ".join(option.get_text().split()) for option in options]
+
+
+def has_open_order_dropdown(response: HttpResponse) -> bool:
+    """Whether the "Open order" dropdown is on the page at all."""
+    soup = BeautifulSoup(response.content.decode(), "html.parser")
+    return soup.select_one(f'select[name="{COMPONENT_PREFIX}-order"]') is not None
+
+
+def add_child_pages(page: Page, count: int) -> None:
     for index in range(count):
         InfoPageFactory(parent=page, title=f"Child {index}")
 
 
-def add_page_to_order(order, page, user):
+def add_page_to_order(order: wls_models.Order, page: Page, user: User) -> None:
     OrderItemFactory(order=order, translation_source=TranslationSourceFactory(source_instance=page), added_by=user)
 
 
-def hold_the_subtree_task(mocker):
+def capture_enqueued_subtree_tasks(mocker: MockerFixture) -> list[Callable[[], Any]]:
     """
-    Keep wagtail-localize's descendant task from running inline.
+    The descendant tasks wagtail-localize enqueues, held back for the caller to run.
 
-    The default task backend runs it inside the same request, leaving no window
-    for the order to change. A real worker runs it minutes later.
+    The default task backend runs them inside the same request, leaving no
+    window for the order to change. A real worker runs them minutes later.
     """
-    held = []
+    held_subtree_tasks: list[Callable[[], Any]] = []
     mocker.patch.object(
         submit_translations.background,
         "enqueue",
-        side_effect=lambda func, args, kwargs: held.append(lambda: func(*args, **kwargs)),
+        side_effect=lambda func, args, kwargs: held_subtree_tasks.append(lambda: func(*args, **kwargs)),
     )
-    return held
+    return held_subtree_tasks
 
 
-def submit_data(page, include_subtree=False, **component_fields):
+def build_submit_data(
+    source_object: TranslatableMixin, include_subtree: bool = False, **component_fields
+) -> dict[str, Any]:
     data = {
-        "locales": list(Locale.objects.exclude(pk=page.locale_id).values_list("pk", flat=True)),
+        "locales": list(Locale.objects.exclude(pk=source_object.locale_id).values_list("pk", flat=True)),
         f"{COMPONENT_PREFIX}-enabled": True,
         f"{COMPONENT_PREFIX}-due_date": "",
     }
@@ -100,7 +123,7 @@ def test_send_now_is_the_default_and_creates_a_job(client, page, superuser, smar
     assert wls_models.Job.objects.count() == 0
     assert wls_models.Order.objects.count() == 0
 
-    client.post(submit_url(page), submit_data(page))
+    client.post(get_submit_url(page), build_submit_data(page))
 
     assert wls_models.Job.objects.count() == 1
     assert wls_models.Order.objects.count() == 1
@@ -113,14 +136,14 @@ def test_send_now_is_the_default_and_creates_a_job(client, page, superuser, smar
     assert wls_models.Order.objects.filter(submitted_at__isnull=True).count() == 0
 
 
-def test_starting_a_new_order_creates_the_order_and_no_job(client, page, superuser, smartling_project):
+def test_starting_a_new_order_creates_the_order_and_no_job(client, page, superuser):
     client.force_login(superuser)
     assert wls_models.Job.objects.count() == 0
     assert wls_models.Order.objects.count() == 0
 
     client.post(
-        submit_url(page),
-        submit_data(page, how_to_send_choice="new", new_order_name="WNP 157", new_order_notes="Ship with 157."),
+        get_submit_url(page),
+        build_submit_data(page, how_to_send_choice="new", new_order_name="WNP 157", new_order_notes="Ship with 157."),
     )
 
     order = wls_models.Order.objects.get()
@@ -131,12 +154,12 @@ def test_starting_a_new_order_creates_the_order_and_no_job(client, page, superus
     assert wls_models.Job.objects.count() == 0
 
 
-def test_adding_to_an_open_order_records_the_contributor(client, page, superuser, regular_user, smartling_project):
+def test_adding_to_an_open_order_records_the_contributor(client, page, superuser, regular_user):
     order = OrderFactory(submitted_at=None, created_by=regular_user, name="WNP 157")
     client.force_login(superuser)
     assert wls_models.Order.objects.count() == 1
 
-    client.post(submit_url(page), submit_data(page, how_to_send_choice="existing", order=order.pk))
+    client.post(get_submit_url(page), build_submit_data(page, how_to_send_choice="existing", order=order.pk))
 
     assert wls_models.Order.objects.count() == 1
     order.refresh_from_db()
@@ -145,53 +168,56 @@ def test_adding_to_an_open_order_records_the_contributor(client, page, superuser
     assert wls_models.Job.objects.count() == 0
 
 
-def test_only_send_now_and_a_new_order_are_offered_when_no_order_is_open(client, page, superuser, regular_user):
+def test_add_to_an_open_order_is_offered_only_once_an_order_is_open(client, page, superuser, regular_user):
     client.force_login(superuser)
 
-    content = client.get(submit_url(page)).content.decode()
+    response = client.get(get_submit_url(page))
 
-    assert "Send now as its own job" in content
-    assert "Start a new order" in content
-    assert "Add to an open order" not in content
-    # With no open order, the dropdown is not rendered at all.
-    assert f'<select name="{COMPONENT_PREFIX}-order"' not in content
+    assert get_how_to_send_labels(response) == ["Send now as its own job", "Start a new order…"]
+    assert not has_open_order_dropdown(response)
 
     # The same page, once an open order exists.
     OrderFactory(submitted_at=None, created_by=regular_user, name="WNP 157")
-    content = client.get(submit_url(page)).content.decode()
-    assert "Add to an open order" in content
-    assert f'<select name="{COMPONENT_PREFIX}-order"' in content
+    response = client.get(get_submit_url(page))
+
+    assert get_how_to_send_labels(response) == [
+        "Send now as its own job",
+        "Start a new order…",
+        "Add to an open order…",
+    ]
+    assert has_open_order_dropdown(response)
 
 
 def test_only_orders_still_open_are_offered(client, page, superuser):
-    OrderFactory(name="Already sent", created_by=superuser)  # submitted by default
+    OrderFactory(name="Already sent", created_by=superuser, submitted_at=timezone.now())
     OrderFactory(name="Still open", created_by=superuser, submitted_at=None)
     client.force_login(superuser)
 
-    content = client.get(submit_url(page)).content.decode()
+    response = client.get(get_submit_url(page))
 
-    assert "Still open" in content
-    assert "Already sent" not in content
+    offered_orders = get_open_order_labels(response)
+    assert len(offered_orders) == 1
+    assert offered_orders[0].startswith("Still open — 0 pages,")
 
 
-def test_the_form_opens_when_an_open_order_s_creator_is_gone(client, page, superuser):
+def test_the_form_opens_when_an_open_order_has_no_creator(client, page, superuser):
     OrderFactory(submitted_at=None, created_by=None, name="WNP 157")
     client.force_login(superuser)
 
-    response = client.get(submit_url(page))
+    response = client.get(get_submit_url(page))
 
     assert response.status_code == 200
-    assert "Add to an open order" in response.content.decode()
+    assert "Add to an open order…" in get_how_to_send_labels(response)
 
 
-def test_adding_to_an_open_order_does_not_change_its_due_date(client, page, superuser, smartling_project):
+def test_adding_to_an_open_order_does_not_change_its_due_date(client, page, superuser):
     due = timezone.now() + timedelta(days=7)
     order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157", due_date=due)
     client.force_login(superuser)
 
     client.post(
-        submit_url(page),
-        submit_data(page, how_to_send_choice="existing", order=order.pk, due_date="2099-01-01"),
+        get_submit_url(page),
+        build_submit_data(page, how_to_send_choice="existing", order=order.pk, due_date="2099-01-01"),
     )
     order.refresh_from_db()
 
@@ -202,9 +228,9 @@ def test_adding_to_an_open_order_does_not_change_its_due_date(client, page, supe
 def test_a_new_order_without_a_name_is_refused(client, page, superuser):
     client.force_login(superuser)
 
-    response = client.post(submit_url(page), submit_data(page, how_to_send_choice="new", new_order_name=""))
+    response = client.post(get_submit_url(page), build_submit_data(page, how_to_send_choice="new", new_order_name=""))
 
-    assert "Give the order a name." in response.content.decode()
+    assert "Give the order a name." in get_response_text(response)
     assert wls_models.Order.objects.count() == 0
     assert wls_models.Job.objects.count() == 0
 
@@ -213,9 +239,9 @@ def test_adding_to_an_order_without_choosing_one_is_refused(client, page, superu
     OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
     client.force_login(superuser)
 
-    response = client.post(submit_url(page), submit_data(page, how_to_send_choice="existing", order=""))
+    response = client.post(get_submit_url(page), build_submit_data(page, how_to_send_choice="existing", order=""))
 
-    assert "Choose an order, or start a new one." in response.content.decode()
+    assert "Choose an order, or start a new one." in get_response_text(response)
     assert wls_models.OrderItem.objects.count() == 0
     assert wls_models.Job.objects.count() == 0
 
@@ -224,13 +250,13 @@ def test_naming_a_new_order_while_sending_now_is_refused(client, page, superuser
     client.force_login(superuser)
 
     response = client.post(
-        submit_url(page),
-        submit_data(page, new_order_name="WNP 157", new_order_notes="Ship with 157."),
+        get_submit_url(page),
+        build_submit_data(page, new_order_name="WNP 157", new_order_notes="Ship with 157."),
     )
 
     assert response.status_code == 200
-    assert "The values of 'Order name', 'Notes for translators' are not valid" in page_text(response)
-    assert "how_to_send_choice" in component_form_errors(response)
+    assert "The values of 'Order name', 'Notes for translators' are not valid" in get_response_text(response)
+    assert "how_to_send_choice" in get_component_form_errors(response)
     assert wls_models.Order.objects.count() == 0
     assert wls_models.Job.objects.count() == 0
 
@@ -239,9 +265,9 @@ def test_picking_an_order_while_sending_now_is_refused(client, page, superuser):
     order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
     client.force_login(superuser)
 
-    response = client.post(submit_url(page), submit_data(page, order=order.pk))
+    response = client.post(get_submit_url(page), build_submit_data(page, order=order.pk))
 
-    assert "The value of 'Open order' is not valid" in page_text(response)
+    assert "The value of 'Open order' is not valid" in get_response_text(response)
     assert wls_models.OrderItem.objects.count() == 0
     assert wls_models.Job.objects.count() == 0
 
@@ -251,11 +277,11 @@ def test_picking_an_order_while_starting_a_new_one_is_refused(client, page, supe
     client.force_login(superuser)
 
     response = client.post(
-        submit_url(page),
-        submit_data(page, how_to_send_choice="new", new_order_name="WNP 158", order=order.pk),
+        get_submit_url(page),
+        build_submit_data(page, how_to_send_choice="new", new_order_name="WNP 158", order=order.pk),
     )
 
-    assert "The value of 'Open order' is not valid" in page_text(response)
+    assert "The value of 'Open order' is not valid" in get_response_text(response)
     assert list(wls_models.Order.objects.values_list("name", flat=True)) == [order.name]
     assert wls_models.Job.objects.count() == 0
 
@@ -266,16 +292,18 @@ def test_a_name_an_open_order_already_has_is_refused(client, page, superuser):
     assert wls_models.Order.objects.count() == 1
     assert wls_models.Job.objects.count() == 0
 
-    response = client.post(submit_url(page), submit_data(page, how_to_send_choice="new", new_order_name="  wnp 157  "))
+    response = client.post(
+        get_submit_url(page), build_submit_data(page, how_to_send_choice="new", new_order_name="  wnp 157  ")
+    )
 
     # Neither case nor the padding an editor pastes in makes a name different.
-    assert "An order called 'wnp 157' is already open." in page_text(response)
-    assert "new_order_name" in component_form_errors(response)
+    assert "An order called 'wnp 157' is already open." in get_response_text(response)
+    assert "new_order_name" in get_component_form_errors(response)
     assert wls_models.Order.objects.count() == 1
     assert wls_models.Job.objects.count() == 0
 
 
-def test_a_name_a_sent_order_s_job_took_is_refused(client, page, superuser, smartling_settings):
+def test_a_name_taken_by_the_job_of_a_sent_order_is_refused(client, page, superuser, smartling_settings):
     smartling_settings.JOB_NAME_PREFIX = "www.firefox.com"
     sent_order = OrderFactory(name="WNP 157", created_by=superuser)
     JobFactory(source_instance=page, order=sent_order, name=sent_order.suggested_job_name())
@@ -283,10 +311,12 @@ def test_a_name_a_sent_order_s_job_took_is_refused(client, page, superuser, smar
     assert wls_models.Order.objects.count() == 1
     assert wls_models.Job.objects.count() == 1
 
-    response = client.post(submit_url(page), submit_data(page, how_to_send_choice="new", new_order_name="WNP 157"))
+    response = client.post(
+        get_submit_url(page), build_submit_data(page, how_to_send_choice="new", new_order_name="WNP 157")
+    )
 
-    assert "already called 'www.firefox.com WNP 157'" in page_text(response)
-    assert "new_order_name" in component_form_errors(response)
+    assert "already called 'www.firefox.com WNP 157'" in get_response_text(response)
+    assert "new_order_name" in get_component_form_errors(response)
     assert wls_models.Order.objects.count() == 1
     assert wls_models.Order.objects.filter(submitted_at__isnull=True).count() == 0
     assert wls_models.Job.objects.count() == 1
@@ -299,15 +329,15 @@ def test_a_name_held_only_by_a_sent_order_is_free(client, root_page, page, super
 
     # Sending a page now names its order after the page, while that order's job
     # carries a generated name, so nothing at the Smartling end holds the title.
-    client.post(submit_url(page), submit_data(page))
+    client.post(get_submit_url(page), build_submit_data(page))
     assert wls_models.Order.objects.get().name == page.title
     another_page = InfoPageFactory(parent=root_page, title="Another page")
     assert wls_models.Order.objects.count() == 1
     assert wls_models.Job.objects.count() == 1
 
     client.post(
-        submit_url(another_page),
-        submit_data(another_page, how_to_send_choice="new", new_order_name=page.title),
+        get_submit_url(another_page),
+        build_submit_data(another_page, how_to_send_choice="new", new_order_name=page.title),
     )
 
     assert wls_models.Order.objects.filter(submitted_at__isnull=True, name=page.title).count() == 1
@@ -319,31 +349,37 @@ def test_a_name_too_long_once_the_prefix_is_added_is_refused(client, page, super
     smartling_settings.JOB_NAME_PREFIX = "x" * 70
     client.force_login(superuser)
 
-    response = client.post(submit_url(page), submit_data(page, how_to_send_choice="new", new_order_name="W" * 100))
+    response = client.post(
+        get_submit_url(page), build_submit_data(page, how_to_send_choice="new", new_order_name="W" * 100)
+    )
 
-    assert "Keep this to 96 characters" in page_text(response)
-    assert "new_order_name" in component_form_errors(response)
+    assert "Keep this to 96 characters" in get_response_text(response)
+    assert "new_order_name" in get_component_form_errors(response)
     assert wls_models.Order.objects.count() == 0
     assert wls_models.Job.objects.count() == 0
 
 
-def test_name_is_refused_when_the_prefix_fills_a_job_name(client, page, superuser, smartling_settings):
+def test_an_order_name_is_refused_when_the_job_name_prefix_leaves_no_room(client, page, superuser, smartling_settings):
     smartling_settings.JOB_NAME_PREFIX = "x" * 170
     client.force_login(superuser)
 
-    response = client.post(submit_url(page), submit_data(page, how_to_send_choice="new", new_order_name="WNP 157"))
+    response = client.post(
+        get_submit_url(page), build_submit_data(page, how_to_send_choice="new", new_order_name="WNP 157")
+    )
 
-    assert "Ask an administrator" in page_text(response)
-    assert "new_order_name" in component_form_errors(response)
+    assert "Ask an administrator" in get_response_text(response)
+    assert "new_order_name" in get_component_form_errors(response)
     assert wls_models.Order.objects.count() == 0
 
 
-def test_a_name_the_field_itself_refuses_is_reported_only_once(client, page, superuser):
+def test_a_name_over_the_length_limit_gets_only_the_length_error(client, page, superuser):
     client.force_login(superuser)
 
-    response = client.post(submit_url(page), submit_data(page, how_to_send_choice="new", new_order_name="W" * 150))
+    response = client.post(
+        get_submit_url(page), build_submit_data(page, how_to_send_choice="new", new_order_name="W" * 150)
+    )
 
-    content = response.content.decode()
+    content = get_response_text(response)
     assert "at most 100 characters" in content
     assert "Give the order a name." not in content
     assert wls_models.Order.objects.count() == 0
@@ -353,35 +389,40 @@ def test_a_new_order_is_not_created_when_every_locale_is_excluded(client, page, 
     smartling_settings.EXCLUDE_LOCALES = ["fr", "de"]
     client.force_login(superuser)
 
-    client.post(submit_url(page), submit_data(page, how_to_send_choice="new", new_order_name="WNP 157"))
+    client.post(get_submit_url(page), build_submit_data(page, how_to_send_choice="new", new_order_name="WNP 157"))
 
     assert wls_models.Order.objects.count() == 0
     assert wls_models.Job.objects.count() == 0
 
 
-def test_how_to_send_choice_renders_above_the_fields_it_controls(client, page, superuser):
+def test_the_component_fields_render_in_the_order_the_form_sets(client, page, superuser):
     OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
     client.force_login(superuser)
 
-    content = client.get(submit_url(page)).content.decode()
+    response = client.get(get_submit_url(page))
 
-    assert content.index("how_to_send_choice") < content.index("new_order_name")
-    assert content.index("how_to_send_choice") < content.index("new_order_notes")
-    assert content.index("new_order_name") < content.index(f'name="{COMPONENT_PREFIX}-order"')
+    soup = BeautifulSoup(response.content.decode(), "html.parser")
+    rendered_field_names = [field["name"] for field in soup.select(f'[name^="{COMPONENT_PREFIX}-"]')]
+    assert list(dict.fromkeys(rendered_field_names)) == [
+        f"{COMPONENT_PREFIX}-enabled",
+        f"{COMPONENT_PREFIX}-how_to_send_choice",
+        f"{COMPONENT_PREFIX}-new_order_name",
+        f"{COMPONENT_PREFIX}-new_order_notes",
+        f"{COMPONENT_PREFIX}-order",
+        f"{COMPONENT_PREFIX}-due_date",
+    ]
 
 
-def test_a_subtree_goes_into_one_order(client, page, superuser, smartling_project):
+def test_a_subtree_goes_into_one_order(client, page, superuser):
     order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
-    add_children(page, 3)
+    add_child_pages(page, count=3)
     client.force_login(superuser)
     assert wls_models.Order.objects.count() == 1
     assert order.order_items.count() == 0
 
     client.post(
-        submit_url(page),
-        submit_data(
-            page, how_to_send_choice="existing", order=order.pk, new_order_name=page.title, include_subtree=True
-        ),
+        get_submit_url(page),
+        build_submit_data(page, how_to_send_choice="existing", order=order.pk, include_subtree=True),
     )
 
     assert wls_models.Order.objects.count() == 1
@@ -389,14 +430,14 @@ def test_a_subtree_goes_into_one_order(client, page, superuser, smartling_projec
     assert wls_models.Job.objects.count() == 0
 
 
-def test_a_subtree_starting_a_new_order_creates_only_one_order(client, page, superuser, smartling_project):
-    add_children(page, 3)
+def test_a_subtree_starting_a_new_order_creates_only_one_order(client, page, superuser):
+    add_child_pages(page, count=3)
     client.force_login(superuser)
     assert wls_models.Order.objects.count() == 0
 
     client.post(
-        submit_url(page),
-        submit_data(page, how_to_send_choice="new", new_order_name="WNP 157", include_subtree=True),
+        get_submit_url(page),
+        build_submit_data(page, how_to_send_choice="new", new_order_name="WNP 157", include_subtree=True),
     )
 
     order = wls_models.Order.objects.get()
@@ -406,24 +447,22 @@ def test_a_subtree_starting_a_new_order_creates_only_one_order(client, page, sup
 
 def test_a_subtree_whose_order_is_sent_midway_is_not_lost(client, page, superuser, smartling_project, mocker):
     order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
-    add_children(page, 3)
+    add_child_pages(page, count=3)
     client.force_login(superuser)
-    held = hold_the_subtree_task(mocker)
+    held_subtree_tasks = capture_enqueued_subtree_tasks(mocker)
 
     assert wls_models.Order.objects.count() == 1
 
     # The user requests to add the subtree to the open order.
     client.post(
-        submit_url(page),
-        submit_data(
-            page, how_to_send_choice="existing", order=order.pk, new_order_name=page.title, include_subtree=True
-        ),
+        get_submit_url(page),
+        build_submit_data(page, how_to_send_choice="existing", order=order.pk, include_subtree=True),
     )
     # The order gets submitted before the background task can add the subtree to it.
     order.submit(user=superuser)
-    assert len(held) == 1
+    assert len(held_subtree_tasks) == 1
     # The background task processes the subtree.
-    held[0]()
+    held_subtree_tasks[0]()
 
     # The order went to Smartling holding only the page itself. Each stranded
     # descendant follows as its own job.
@@ -433,23 +472,49 @@ def test_a_subtree_whose_order_is_sent_midway_is_not_lost(client, page, superuse
     assert [job.order.order_items.count() for job in wls_models.Job.objects.exclude(order=order)] == [1, 1, 1]
 
 
-def test_the_form_gives_the_editor_both_numbers_for_a_subtree(client, page, superuser):
+def test_a_subtree_whose_order_is_deleted_midway_is_not_lost(client, page, superuser, smartling_project, mocker):
+    order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
+    add_child_pages(page, count=3)
+    client.force_login(superuser)
+    held_subtree_tasks = capture_enqueued_subtree_tasks(mocker)
+    assert wls_models.Order.objects.count() == 1
+
+    client.post(
+        get_submit_url(page),
+        build_submit_data(page, how_to_send_choice="existing", order=order.pk, include_subtree=True),
+    )
+    # The order gets deleted before the background task can add the subtree to it.
+    wls_models.Order.objects.filter(pk=order.pk).delete()
+    assert wls_models.Order.objects.count() == 0
+    assert len(held_subtree_tasks) == 1
+    # The background task processes the subtree.
+    held_subtree_tasks[0]()
+
+    # Each stranded descendant follows as its own job.
+    assert wls_models.Job.objects.count() == 3
+    assert wls_models.Order.objects.count() == 3
+    assert wls_models.Order.objects.filter(name="WNP 157").count() == 0
+
+
+def test_the_form_states_the_subtree_size_and_the_page_count_of_each_open_order(client, page, superuser):
     order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
     add_page_to_order(order, page, superuser)
-    add_children(page, 3)
+    add_child_pages(page, count=3)
     client.force_login(superuser)
 
-    content = page_text(client.get(submit_url(page)))
+    response = client.get(get_submit_url(page))
 
-    assert "This page and its subtree are 4 pages." in content
-    assert "WNP 157 — 1 page" in content
+    assert "This page and its subtree are 4 pages." in get_response_text(response)
+    offered_orders = get_open_order_labels(response)
+    assert len(offered_orders) == 1
+    assert offered_orders[0].startswith("WNP 157 — 1 page,")
 
 
 def test_the_subtree_size_is_stated_even_with_no_order_to_join(client, page, superuser):
-    add_children(page, 3)
+    add_child_pages(page, count=3)
     client.force_login(superuser)
 
-    content = page_text(client.get(submit_url(page)))
+    content = get_response_text(client.get(get_submit_url(page)))
 
     assert "This page and its subtree are 4 pages." in content
 
@@ -459,160 +524,128 @@ def test_nothing_is_said_about_a_subtree_for_a_page_with_no_descendants(client, 
     add_page_to_order(order, page, superuser)
     client.force_login(superuser)
 
-    content = page_text(client.get(submit_url(page)))
+    response = client.get(get_submit_url(page))
 
-    assert "its subtree" not in content
-    assert "WNP 157 — 1 page" in content
+    assert "its subtree" not in get_response_text(response)
+    offered_orders = get_open_order_labels(response)
+    assert len(offered_orders) == 1
+    assert offered_orders[0].startswith("WNP 157 — 1 page,")
 
 
-def test_sending_a_subtree_now_is_refused(client, page, superuser, smartling_project):
-    add_children(page, 1)
+def test_sending_a_subtree_now_is_refused(client, page, superuser):
+    add_child_pages(page, count=1)
     client.force_login(superuser)
 
-    response = client.post(submit_url(page), submit_data(page, include_subtree=True))
+    response = client.post(get_submit_url(page), build_submit_data(page, include_subtree=True))
 
     expected_error_text = (
         "A subtree can not be sent right now. To send the subtree with this "
         "page, either add the page and its subtree to an open order, or start "
         "a new order for the page and its subtree."
     )
-    assert expected_error_text in page_text(response)
-    assert "how_to_send_choice" in component_form_errors(response)
+    assert expected_error_text in get_response_text(response)
+    assert "how_to_send_choice" in get_component_form_errors(response)
     assert wls_models.Job.objects.count() == 0
     assert wls_models.Order.objects.count() == 0
 
 
-def test_sending_a_page_with_descendants_now_is_allowed_without_the_subtree(client, page, superuser, smartling_project):
-    add_children(page, 1)
+def test_sending_now_is_allowed_for_a_page_with_descendants_when_the_prefilled_name_is_untouched(
+    client, page, superuser, smartling_project
+):
+    add_child_pages(page, count=1)
     client.force_login(superuser)
     assert wls_models.Job.objects.count() == 0
     assert wls_models.Order.objects.count() == 0
 
-    client.post(submit_url(page), submit_data(page, new_order_name=page.title))
-
-    assert wls_models.Job.objects.count() == 1
-    assert wls_models.Order.objects.count() == 1
-
-
-def test_sending_now_is_allowed_with_the_prefilled_name_untouched(client, page, superuser, smartling_project):
-    add_children(page, 1)
-    client.force_login(superuser)
-    assert wls_models.Job.objects.count() == 0
-    assert wls_models.Order.objects.count() == 0
-
-    client.post(submit_url(page), submit_data(page, new_order_name=page.title))
+    client.post(get_submit_url(page), build_submit_data(page, new_order_name=page.title))
 
     assert wls_models.Job.objects.count() == 1
     assert wls_models.Order.objects.count() == 1
 
 
 def test_a_new_order_for_a_subtree_is_named_after_its_root_page(client, page, superuser):
-    add_children(page, 1)
+    add_child_pages(page, count=1)
     client.force_login(superuser)
 
-    response = client.get(submit_url(page))
+    response = client.get(get_submit_url(page))
 
-    assert component_form(response)["new_order_name"].value() == page.title
-    assert f'value="{page.title}"' in page_text(response)
+    assert get_component_form(response)["new_order_name"].value() == page.title
+    soup = BeautifulSoup(response.content.decode(), "html.parser")
+    order_name_field = soup.select_one(f'input[name="{COMPONENT_PREFIX}-new_order_name"]')
+    assert order_name_field["value"] == page.title
 
 
 def test_a_page_without_descendants_does_not_prefill_an_order_name(client, page, superuser):
     client.force_login(superuser)
 
-    response = client.get(submit_url(page))
+    response = client.get(get_submit_url(page))
 
-    assert not component_form(response)["new_order_name"].value()
+    assert not get_component_form(response)["new_order_name"].value()
 
 
 def test_a_name_already_taken_is_not_offered_for_a_subtree(client, page, superuser):
     # The page title is already an open order's name, so it is not prefilled.
-
     OrderFactory(submitted_at=None, created_by=superuser, name=page.title)
-    add_children(page, 1)
+    add_child_pages(page, count=1)
     client.force_login(superuser)
 
-    response = client.get(submit_url(page))
+    response = client.get(get_submit_url(page))
 
-    assert not component_form(response)["new_order_name"].value()
-
-
-def test_a_subtree_whose_order_is_deleted_midway_is_not_lost(client, page, superuser, smartling_project, mocker):
-    order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
-    add_children(page, 3)
-    client.force_login(superuser)
-    held = hold_the_subtree_task(mocker)
-    assert wls_models.Order.objects.count() == 1
-
-    client.post(
-        submit_url(page),
-        submit_data(
-            page, how_to_send_choice="existing", order=order.pk, new_order_name=page.title, include_subtree=True
-        ),
-    )
-    # The order gets deleted before the background task can add the subtree to it.
-    wls_models.Order.objects.filter(pk=order.pk).delete()
-    assert wls_models.Order.objects.count() == 0
-    # The background task processes the subtree.
-    held[0]()
-
-    # Each stranded descendant follows as its own job.
-    assert wls_models.Job.objects.count() == 3
-    assert wls_models.Order.objects.count() == 3
-    assert wls_models.Order.objects.filter(name="WNP 157").count() == 0
+    assert not get_component_form(response)["new_order_name"].value()
 
 
-def test_an_order_sent_while_the_form_was_open_is_refused_with_a_choice(client, page, superuser, smartling_project):
+def test_an_order_sent_while_the_form_was_open_is_refused_with_a_choice(client, page, superuser):
     order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
     client.force_login(superuser)
-    data = submit_data(page, how_to_send_choice="existing", order=order.pk)
+    data = build_submit_data(page, how_to_send_choice="existing", order=order.pk)
     assert wls_models.Order.objects.count() == 1
 
     # Someone else sends the order between this form being rendered and submitted.
     order.submitted_at = timezone.now()
     order.save(update_fields=["submitted_at"])
-    response = client.post(submit_url(page), data)
+    response = client.post(get_submit_url(page), data)
 
-    content = page_text(response)
+    content = get_response_text(response)
     assert "WNP 157 was sent to Smartling while you were on this page" in content
     # The message replaces the order field's "not one of the available choices" error.
     assert "not one of the available choices" not in content
     assert "Choose an order, or start a new one." not in content
     # The error sits on the order field, not on how_to_send_choice.
-    assert list(component_form_errors(response)) == ["order"]
+    assert list(get_component_form_errors(response)) == ["order"]
     assert order.order_items.count() == 0
     assert wls_models.Job.objects.count() == 0
     assert wls_models.Order.objects.count() == 1
 
 
-def test_an_order_sent_mid_edit_is_refused_while_other_orders_stay_open(client, page, superuser, smartling_project):
+def test_an_order_sent_mid_edit_is_refused_while_other_orders_stay_open(client, page, superuser):
     sent_order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
     OrderFactory(submitted_at=None, created_by=superuser, name="WNP 158")
     client.force_login(superuser)
-    data = submit_data(page, how_to_send_choice="existing", order=sent_order.pk)
+    data = build_submit_data(page, how_to_send_choice="existing", order=sent_order.pk)
 
     sent_order.submitted_at = timezone.now()
     sent_order.save(update_fields=["submitted_at"])
-    response = client.post(submit_url(page), data)
+    response = client.post(get_submit_url(page), data)
 
-    assert "WNP 157 was sent to Smartling while you were on this page" in page_text(response)
-    offered_open_orders = orders_in_open_orders_dropdown(response)
-    assert not any(offer.startswith("WNP 157") for offer in offered_open_orders)
-    assert any(offer.startswith("WNP 158") for offer in offered_open_orders)
+    assert "WNP 157 was sent to Smartling while you were on this page" in get_response_text(response)
+    offered_orders = get_open_order_labels(response)
+    assert len(offered_orders) == 1
+    assert offered_orders[0].startswith("WNP 158 —")
     assert wls_models.OrderItem.objects.count() == 0
     assert wls_models.Job.objects.count() == 0
 
 
-def test_a_subtree_is_not_told_to_send_now_when_its_order_is_sent_mid_edit(client, page, superuser, smartling_project):
-    add_children(page, 3)
+def test_sending_now_is_not_suggested_for_a_subtree_whose_order_was_sent_mid_edit(client, page, superuser):
+    add_child_pages(page, count=3)
     order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
     client.force_login(superuser)
-    data = submit_data(page, how_to_send_choice="existing", order=order.pk, include_subtree=True)
+    data = build_submit_data(page, how_to_send_choice="existing", order=order.pk, include_subtree=True)
 
     order.submitted_at = timezone.now()
     order.save(update_fields=["submitted_at"])
-    response = client.post(submit_url(page), data)
+    response = client.post(get_submit_url(page), data)
 
-    content = page_text(response)
+    content = get_response_text(response)
     assert "WNP 157 was sent to Smartling while you were on this page" in content
     # Sending a subtree as its own job is refused, so it is not advised here.
     assert "send this page as its own job" not in content
@@ -620,15 +653,15 @@ def test_a_subtree_is_not_told_to_send_now_when_its_order_is_sent_mid_edit(clien
     assert wls_models.Job.objects.count() == 0
 
 
-def test_an_order_deleted_mid_edit_does_not_leave_an_empty_dropdown(client, page, superuser, smartling_project):
+def test_an_order_deleted_mid_edit_does_not_leave_an_empty_dropdown(client, page, superuser):
     order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
     client.force_login(superuser)
-    data = submit_data(page, how_to_send_choice="existing", order=order.pk)
+    data = build_submit_data(page, how_to_send_choice="existing", order=order.pk)
 
     wls_models.Order.objects.filter(pk=order.pk).delete()
-    response = client.post(submit_url(page), data)
+    response = client.post(get_submit_url(page), data)
 
     # With no order left to join, the choice that needs one is not on offer.
-    assert "Add to an open order" not in page_text(response)
+    assert get_how_to_send_labels(response) == ["Send now as its own job", "Start a new order…"]
     assert wls_models.OrderItem.objects.count() == 0
     assert wls_models.Job.objects.count() == 0
