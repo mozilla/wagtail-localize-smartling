@@ -74,7 +74,7 @@ class FileURIMismatch(SyncJobException):
 
 
 class BatchStalled(SyncJobException):
-    """A job's batch has not changed in hours, so the files waiting in it may never be delivered."""
+    """A job's batch stopped changing so long ago that the files waiting in it will never be delivered."""
 
 
 class BatchFileUnusable(SyncJobException):
@@ -90,9 +90,9 @@ SYNC_LEASE_SECONDS = 60 * 30
 RETRYABLE_CLIENT_ERROR_STATUSES = frozenset({401, 403, 408, 409, 429})
 
 
-# How long a batch may go unchanged before the files waiting in it are treated
-# as stuck. Smartling executes a batch as soon as its last file is uploaded or
-# cancelled, so a batch that has not moved in hours is not simply slow.
+# How long a batch may go unchanged before the job gives up on it. Smartling
+# executes a batch as soon as its last file is uploaded or cancelled, so a
+# batch that has not moved in hours has stopped rather than fallen behind.
 BATCH_STALL_LIMIT_SECONDS = 60 * 60 * 6
 
 
@@ -167,6 +167,11 @@ def is_failure_permanent(exc: Exception) -> bool:
     if isinstance(exc, BatchFileUnusable):
         return True
 
+    # The batch has been silent for so long that the sweep after this one would
+    # find it no further along.
+    if isinstance(exc, BatchStalled):
+        return True
+
     status_code = getattr(exc, "status_code", None)
     if status_code is None:
         return False
@@ -207,9 +212,7 @@ def sync_job(job_id: int) -> None:
         # nothing to poll and nothing worth pushing until the block is cleared.
     except Exception as e:
         permanent = is_failure_permanent(e)
-        # A quiet batch can start moving again.
-        blocks_the_job = pushing and not isinstance(e, BatchStalled)
-        job.record_sync_failure(e, permanent=permanent, pushing=blocks_the_job)
+        job.record_sync_failure(e, permanent=permanent, pushing=pushing)
 
         # Retrying has stopped if the job was not previously blocked, and has
         # now become blocked. Knowing when a job stops retrying allows us to
@@ -529,7 +532,7 @@ def _check_batch_is_still_moving(job: "Job", batch: GetBatchStatusResponseData) 
 
     if timezone.now() - updated_date > timedelta(seconds=BATCH_STALL_LIMIT_SECONDS):
         raise BatchStalled(
-            f"Job is still waiting on files in batch {job.batch_uid}, last changed at {updated_date.isoformat()}"
+            f"Batch {job.batch_uid} still holds files and has not changed since {updated_date.isoformat()}"
         )
 
 
