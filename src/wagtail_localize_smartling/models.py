@@ -52,10 +52,10 @@ from .settings import settings as smartling_settings
 from .sync import sync_job
 from .utils import (
     compute_content_hash,
+    get_max_job_name_length,
+    get_max_order_name_length,
+    get_prefixed_job_name,
     get_snippet_admin_url,
-    max_job_name_length,
-    max_order_name_length,
-    prefixed_job_name,
 )
 
 
@@ -347,7 +347,7 @@ class Order(models.Model):
         self._clean_fields_sent_to_smartling()
 
     def _clean_name_length(self) -> None:
-        longest_allowed_length = max_order_name_length()
+        longest_allowed_length = get_max_order_name_length()
         # An absent name is the field's own error to report.
         if not self.name or len(self.name) <= longest_allowed_length:
             return
@@ -385,7 +385,7 @@ class Order(models.Model):
         # Covers the orders already sent, too: sending one leaves a job behind
         # under the name it was sent as. Not narrowed to one Smartling project,
         # because naming the current one costs an API call.
-        job_name = prefixed_job_name(self.name)
+        job_name = get_prefixed_job_name(self.name)
         if Job.name_is_taken(job_name):
             raise ValidationError(
                 {"name": _("A Smartling job is already called '%(name)s'. Pick another name.") % {"name": job_name}}
@@ -505,11 +505,11 @@ class Order(models.Model):
         Smartling rejects a duplicate job name, so a resend cannot reuse the
         first one, nor one that another order has been named after.
         """
-        # Stops where max_order_name_length() stops reserving room: an order
+        # Stops where get_max_order_name_length() stops reserving room: an order
         # name is measured against a two-digit suffix and no more.
         for send_number in range(self.jobs.count() + 1, 100):
             name = self.name if send_number == 1 else f"{self.name}-{send_number}"
-            job_name = prefixed_job_name(name)
+            job_name = get_prefixed_job_name(name)
             if not Job.name_is_taken(job_name):
                 return job_name
 
@@ -574,9 +574,9 @@ class Order(models.Model):
         job_name = job_name or self.suggested_job_name()
         # Checked here as well as in clean(), because the prefix can grow
         # between the day an order is named and the day it is sent.
-        if len(job_name) > max_job_name_length():
+        if len(job_name) > get_max_job_name_length():
             raise ValueError(
-                f"Job name '{job_name}' is longer than the {max_job_name_length()} characters Smartling allows"
+                f"Job name '{job_name}' is longer than the {get_max_job_name_length()} characters Smartling allows"
             )
         # Checked here as well as in clean(), because a name free when the
         # order was named can be taken by the time it is sent.
@@ -971,7 +971,7 @@ class Job(SyncedModel):
             usedforsecurity=False,
         ).hexdigest()[:8]
 
-        return prefixed_job_name(f"{hash} #{translation_source.pk}")
+        return get_prefixed_job_name(f"{hash} #{translation_source.pk}")
 
     @staticmethod
     def get_default_reference_number(

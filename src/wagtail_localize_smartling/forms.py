@@ -11,7 +11,7 @@ from wagtail.admin.forms import WagtailAdminModelForm
 from wagtail.models import Page
 
 from .settings import settings as smartling_settings
-from .utils import get_name_without_job_prefix, has_job_name_prefix, max_job_name_length
+from .utils import get_max_job_name_length, get_name_without_job_prefix, has_job_name_prefix
 
 
 if TYPE_CHECKING:
@@ -264,7 +264,7 @@ class ResubmitOrderForm(forms.Form):
         self.fields["job_name"] = forms.CharField(
             label=_("Job name"),
             help_text=_("Smartling refuses a name one of its jobs already has."),
-            max_length=max_job_name_length(),
+            max_length=get_max_job_name_length(),
         )
 
     def clean_job_name(self) -> str:
