@@ -320,16 +320,16 @@ goes to Smartling and when:
 - `wagtail_localize_smartling.delete_order` — discard an order that has not
   been sent.
 
-Django also creates `wagtail_localize_smartling.add_order`, but granting it
-does nothing: an order is opened by the first page that joins it, from that
-page's own submit-for-translation form.
+Django also creates `wagtail_localize_smartling.add_order`. Granting it does
+nothing. An order is opened from the submit-for-translation form of the first
+page that joins it.
 
 ## Usage
 
 ### Submitting new content for translation
 
-Wagtail's "Translate" buttons lead to wagtail-localize's submit form, where
-this library asks how the content should reach Smartling:
+wagtail-localize's Translate buttons lead to its submit form, where this
+plugin asks how the content should reach Smartling:
 
 - **Send now as its own job** — it goes to Smartling immediately, in a job of
   its own. This is the default.
@@ -417,9 +417,12 @@ those checks runs the lock's query.
 
 ### Submitting for translation
 
-This library subclasses and serves wagtail-localize's submit-for-translation
-views for pages and snippets, under wagtail-localize's own URL names, so that
-the confirmation messages are more accurate to what this library does.
+This plugin subclasses wagtail-localize's submit-for-translation views for
+pages and snippets. It registers the subclasses at the same admin paths and
+ahead of wagtail-localize, so the Translate buttons reach them. The subclasses
+change the confirmation message. Content that joined an order has not reached
+Smartling yet.
+
 If your project redefines those wagtail-localize views, subclass
 `SmartlingSubmitTranslationMixin` from `wagtail_localize_smartling.views` to
 combine the two.

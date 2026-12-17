@@ -40,17 +40,17 @@ def page_text(response):
 
 
 def component_form(response):
-    """The Smartling component's own form, as the submit page rendered it."""
+    """The Smartling component's form, as the submit page rendered it."""
     return response.context["components"].components[0][2]
 
 
 def component_form_errors(response):
-    """The Smartling component's own errors, from a submit page re-rendered after a refusal."""
+    """The errors on the Smartling component's form, from a page re-rendered after a refusal."""
     return component_form(response).errors
 
 
 def orders_in_open_orders_dropdown(response):
-    """The orders the submit page's dropdown offers as 'Open orders'."""
+    """The orders offered in the submit page's "Open order" dropdown."""
     soup = BeautifulSoup(response.content.decode(), "html.parser")
     options = soup.select(f'select[name="{COMPONENT_PREFIX}-order"] option')
     return [option.get_text(strip=True) for option in options]
@@ -69,9 +69,8 @@ def hold_the_subtree_task(mocker):
     """
     Keep wagtail-localize's descendant task from running inline.
 
-    The default test backend runs it inside the same request, which leaves no
-    window for the order to change in between; a real worker runs it minutes
-    later, and that is the timing worth testing.
+    The default task backend runs it inside the same request, leaving no window
+    for the order to change. A real worker runs it minutes later.
     """
     held = []
     mocker.patch.object(
@@ -89,8 +88,8 @@ def submit_data(page, include_subtree=False, **component_fields):
         f"{COMPONENT_PREFIX}-due_date": "",
     }
     if include_subtree:
-        # include_subtree belongs to wagtail-localize's own form, which posts
-        # alongside the component's and carries no prefix.
+        # include_subtree belongs to wagtail-localize's form, which posts in
+        # the same request without the component prefix.
         data["include_subtree"] = "on"
     data.update({f"{COMPONENT_PREFIX}-{name}": value for name, value in component_fields.items()})
     return data
@@ -107,7 +106,7 @@ def test_send_now_is_the_default_and_creates_a_job(client, page, superuser, smar
     assert wls_models.Order.objects.count() == 1
     job = wls_models.Job.objects.get()
     # Every send-now job gets an order of its own holding one page, so the
-    # order screens have nothing to special-case
+    # order screens have nothing to special-case.
     assert job.order is not None
     assert not job.order.is_draft
     assert job.order.order_items.count() == 1
@@ -139,7 +138,7 @@ def test_adding_to_an_open_order_records_the_contributor(client, page, superuser
 
     client.post(submit_url(page), submit_data(page, how_to_send_choice="existing", order=order.pk))
 
-    assert wls_models.Order.objects.count() == 1  # Another Order is not created
+    assert wls_models.Order.objects.count() == 1
     order.refresh_from_db()
     assert [item.translation_source.object_id for item in order.order_items.all()] == [page.translation_key]
     assert superuser in order.contributors.all()
@@ -154,10 +153,10 @@ def test_only_send_now_and_a_new_order_are_offered_when_no_order_is_open(client,
     assert "Send now as its own job" in content
     assert "Start a new order" in content
     assert "Add to an open order" not in content
-    # An empty dropdown is a choice a first-time user cannot make.
+    # With no open order, the dropdown is not rendered at all.
     assert f'<select name="{COMPONENT_PREFIX}-order"' not in content
 
-    # If an Order exists, then the order field is shown.
+    # The same page, once an open order exists.
     OrderFactory(submitted_at=None, created_by=regular_user, name="WNP 157")
     content = client.get(submit_url(page)).content.decode()
     assert "Add to an open order" in content
@@ -409,7 +408,6 @@ def test_a_subtree_whose_order_is_sent_midway_is_not_lost(client, page, superuse
     order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
     add_children(page, 3)
     client.force_login(superuser)
-    # Make sure that the subtree is queued to join the order.
     held = hold_the_subtree_task(mocker)
 
     assert wls_models.Order.objects.count() == 1
@@ -527,8 +525,7 @@ def test_a_page_without_descendants_does_not_prefill_an_order_name(client, page,
 
 
 def test_a_name_already_taken_is_not_offered_for_a_subtree(client, page, superuser):
-    # Offering a name the form would then refuse sends the editor round a
-    # loop they did not start.
+    # The page title is already an open order's name, so it is not prefilled.
 
     OrderFactory(submitted_at=None, created_by=superuser, name=page.title)
     add_children(page, 1)
@@ -543,7 +540,6 @@ def test_a_subtree_whose_order_is_deleted_midway_is_not_lost(client, page, super
     order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
     add_children(page, 3)
     client.force_login(superuser)
-    # Make sure that the subtree is queued to join the order.
     held = hold_the_subtree_task(mocker)
     assert wls_models.Order.objects.count() == 1
 
@@ -578,10 +574,10 @@ def test_an_order_sent_while_the_form_was_open_is_refused_with_a_choice(client, 
 
     content = page_text(response)
     assert "WNP 157 was sent to Smartling while you were on this page" in content
-    # What the editor is told replaces the dropdown's own refusal rather than joining it.
+    # The message replaces the order field's "not one of the available choices" error.
     assert "not one of the available choices" not in content
     assert "Choose an order, or start a new one." not in content
-    # The order is what went wrong, so that is where the editor is sent to fix it.
+    # The error sits on the order field, not on how_to_send_choice.
     assert list(component_form_errors(response)) == ["order"]
     assert order.order_items.count() == 0
     assert wls_models.Job.objects.count() == 0
@@ -599,8 +595,6 @@ def test_an_order_sent_mid_edit_is_refused_while_other_orders_stay_open(client, 
     response = client.post(submit_url(page), data)
 
     assert "WNP 157 was sent to Smartling while you were on this page" in page_text(response)
-    # The message above names the sent order, so only the dropdown itself can
-    # say which orders are still on offer.
     offered_open_orders = orders_in_open_orders_dropdown(response)
     assert not any(offer.startswith("WNP 157") for offer in offered_open_orders)
     assert any(offer.startswith("WNP 158") for offer in offered_open_orders)

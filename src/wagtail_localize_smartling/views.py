@@ -273,14 +273,17 @@ class SmartlingResubmitJobView(  # pyright: ignore[reportIncompatibleMethodOverr
         return context
 
 
+# At runtime this is a plain mixin. The real base arrives through
+# SmartlingSubmitPageTranslationView and SmartlingSubmitSnippetTranslationView.
+# The TYPE_CHECKING base only gives the type checker the method signatures.
 class SmartlingSubmitTranslationMixin(SubmitTranslationView if TYPE_CHECKING else object):
     """
-    Give the user a success message that states that the object joined an order.
+    Replace wagtail-localize's success message when the object joined an order.
 
-    wagtail_localize's success message is generic, but a little misleading for
-    what happens in this library, since translating a page doesn't necessarily
-    submit the translation to smartling; it may only create an order and need
-    the user to submit the order to smartling.
+    wagtail-localize reports that the object was submitted for translation. An
+    object that joined an order has not reached Smartling, so wagtail-localize's
+    message is misleading (the order must be sent first).
+    Subclasses must implement get_order_success_message.
     """
 
     def get_order_success_message(self, order: Order) -> str:
@@ -318,8 +321,8 @@ class SmartlingSubmitTranslationMixin(SubmitTranslationView if TYPE_CHECKING els
         if order is None or order.pk is None:
             return None
 
-        # An order that already existed proves nothing either: a submission
-        # that ends up with nothing to translate adds no page to it.
+        # An order that already existed needs the check too. A submission with
+        # nothing to translate adds no page to it.
         source = TranslationSource.objects.get_for_instance_or_none(self.object)  # pyright: ignore[reportAttributeAccessIssue]
         if source is None or not order.order_items.filter(translation_source=source).exists():
             return None

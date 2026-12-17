@@ -78,7 +78,7 @@ def job_name_begins_with_prefix(job_name: str) -> bool:
 
 
 def name_without_job_prefix(job_name: str) -> str:
-    """The opposite of prefixed_job_name, leaving a name that carries no prefix alone."""
+    """The job name with JOB_NAME_PREFIX stripped, or unchanged when it carries none."""
     prefix = smartling_settings.JOB_NAME_PREFIX
     if prefix and job_name.startswith(f"{prefix} "):
         return job_name[len(prefix) + 1 :]

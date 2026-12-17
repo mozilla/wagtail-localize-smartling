@@ -43,9 +43,9 @@ def register_admin_urls():
     ]
 
 
-# Registered ahead of every other app's URLs so that these paths, which
-# wagtail-localize also claims, resolve to the views below. Reversing
-# wagtail-localize's own URL names still works and still points here.
+# order=-1 registers these paths before wagtail-localize's identical ones, so
+# requests to them resolve to the views below. The URL names differ, and
+# wagtail_localize:submit_page_translation still reverses to the same path.
 @hooks.register("register_admin_urls", order=-1)  # pyright: ignore[reportOptionalCall]
 def register_submit_translation_urls():
     return [

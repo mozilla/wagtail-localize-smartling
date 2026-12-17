@@ -24,8 +24,8 @@ class JobForm(WagtailAdminModelForm):
     validated data _and_ set the attribute on the instance because of the way
     wagtail-localize's translation components work.
 
-    It also carries the choice between sending the page to Smartling on its
-    own and collecting it into an order, which reaches the model as the
+    It also carries the choice between sending the object to Smartling now and
+    collecting it into an order. The chosen order reaches the model as the
     `order` field.
     """
 
@@ -41,9 +41,7 @@ class JobForm(WagtailAdminModelForm):
     )
     new_order_notes = forms.CharField(label=_("Notes for translators"), required=False, widget=forms.Textarea)
 
-    # The how_to_send_choice field determines which other fields should be empty
     FIELDS_THAT_SHOULD_BE_EMPTY = {
-        # value of how_to_send_choice: (fields that should be empty),
         SEND_NOW: ("order", "new_order_name", "new_order_notes"),
         NEW_ORDER: ("order",),
         EXISTING_ORDER: ("new_order_name", "new_order_notes"),
@@ -60,20 +58,20 @@ class JobForm(WagtailAdminModelForm):
         self.fields["new_order_name"] = forms.CharField(
             label=_("Order name"),
             required=False,
-            # The name becomes the order's own, so it cannot outgrow it.
+            # This value is saved as Order.name, so it cannot be longer than that field.
             max_length=Order._meta.get_field("name").max_length,  # pyright: ignore[reportAttributeAccessIssue]
         )
         if self.descendant_count:
-            # A page with children may go in as a subtree, which needs an
-            # order, so the obvious name is offered — unless it is one the
-            # validation below would refuse, which a second send of the same
-            # section would hit.
+            # A page with descendants may be sent as a subtree, which has to go
+            # into an order, so the page title is offered as the order name. A
+            # second send of the same section would clash with the open order,
+            # so a name _order_name_error refuses is not offered.
             suggested_order_name = str(source_object_instance)[: self.fields["new_order_name"].max_length]
             if not self._order_name_error(suggested_order_name):
                 self.fields["new_order_name"].initial = suggested_order_name
         self.fields["due_date"].help_text = _(
-            "Applies to this job, or to the new order. Adding to an open order uses "
-            "that order's own due date, which you can change on the order."
+            "Applies to this job, or to the new order. Adding to an open order "
+            "leaves that order's due date alone. Change it on the order."
         )
         self.user = user
 
@@ -86,19 +84,18 @@ class JobForm(WagtailAdminModelForm):
             (self.SEND_NOW, _("Send now as its own job")),
             (self.NEW_ORDER, _("Start a new order…")),
         ]
-        # Someone who picked an order that has since been sent still needs the
-        # option on screen, or validation would refuse the radio instead and
-        # say nothing about the order.
+        # Keep the option when the chosen order was sent after rendering:
+        # without it, how_to_send_choice fails as an invalid choice and the
+        # message naming the sent order never reaches the screen.
         if open_orders.exists() or self.chosen_order_already_sent:
             how_to_send_choices.append((self.EXISTING_ORDER, _("Add to an open order…")))
         else:
-            # An empty dropdown is a choice nobody can make, so neither it
-            # nor the radio that governs it is shown.
+            # Hide an empty dropdown
             self.fields["order"].widget = forms.HiddenInput()
         self.fields["how_to_send_choice"].choices = how_to_send_choices  # pyright: ignore[reportAttributeAccessIssue]
         if self.descendant_count:
-            # Each open order says how many pages it holds; this is the size
-            # of what would join it.
+            # _describe_order gives each order a page count, so the subtree is
+            # stated in the same terms.
             count_pages_in_subtree = self.descendant_count + 1
             self.fields["how_to_send_choice"].help_text = ngettext(
                 "This page and its subtree are %(count)s page.",
@@ -113,8 +110,8 @@ class JobForm(WagtailAdminModelForm):
     @cached_property
     def adds_a_subtree(self) -> bool:
         """Whether this submission carries the object's descendants too."""
-        # include_subtree belongs to wagtail-localize's own form, which posts
-        # alongside this one and carries no prefix.
+        # include_subtree belongs to wagtail-localize's form, which posts in
+        # the same request without the component prefix.
         is_subtree_included = forms.CheckboxInput().value_from_datadict(self.data, self.files, "include_subtree")
         return bool(is_subtree_included) and self.descendant_count > 0
 
@@ -122,8 +119,7 @@ class JobForm(WagtailAdminModelForm):
     def _describe_order(order: "Order") -> str:
         page_count = order.page_count  # pyright: ignore[reportAttributeAccessIssue]
         pages = ngettext("%(count)s page", "%(count)s pages", page_count) % {"count": page_count}
-        # created_by is cleared when the account is deleted, and an order can
-        # outlive whoever opened it.
+        # created_by is set to NULL when the account is deleted.
         opened_by = order.created_by.get_username() if order.created_by else gettext("a deleted user")
         return gettext("%(name)s — %(pages)s, opened by %(user)s, %(age)s ago") % {
             "name": order.name,
@@ -141,8 +137,8 @@ class JobForm(WagtailAdminModelForm):
         try:
             Order(name=order_name).clean()
         except ValidationError as error:
-            # An open order is the one refusal this screen can do something
-            # about, so it gives the user its own error message for it.
+            # A clash with an open order is the one refusal the editor can fix
+            # from this screen, so the message names the order to add to.
             if Order.objects.filter(submitted_at__isnull=True, name__iexact=order_name).exists():
                 return gettext("An order called '%(name)s' is already open. Add to it, or pick another name.") % {
                     "name": order_name
@@ -176,9 +172,9 @@ class JobForm(WagtailAdminModelForm):
         how_to_send_choice = data.get("how_to_send_choice") or self.SEND_NOW
 
         if how_to_send_choice == self.SEND_NOW and self.adds_a_subtree:
-            # Sending now can not go through the entire subtree and add all
-            # descendant pages to it. Instead, that is done as a background
-            # task.
+            # wagtail-localize submits the descendants from a background task,
+            # so sending now would make a separate job for every page beneath
+            # this one.
             self.add_error(
                 "how_to_send_choice",
                 _(
@@ -190,10 +186,10 @@ class JobForm(WagtailAdminModelForm):
             )
             return data
 
-        # Every field renders whatever the radio says, so a filled-in field the
-        # radio leaves unread is a disagreement, not a leftover. The radio
-        # decides, and silently discarding the rest would send a page to
-        # Smartling on its own, which cannot be undone.
+        # A field the editor changed is refused when the chosen radio never
+        # reads it. Dropping it silently would send a page to Smartling that
+        # the editor meant for an order. A prefilled value left untouched stays
+        # out of changed_data, so it passes.
         fields_that_should_be_empty_but_are_not = [
             self.fields[name].label
             for name in self.FIELDS_THAT_SHOULD_BE_EMPTY[how_to_send_choice]
@@ -213,9 +209,8 @@ class JobForm(WagtailAdminModelForm):
 
         if how_to_send_choice == self.EXISTING_ORDER and not data.get("order"):
             if order_already_sent := self.chosen_order_already_sent:
-                # The user chose an order that the field has now refused,
-                # because it was sent between the time the user loaded the form
-                # and submitted the form.
+                # The order was sent between rendering and submitting, so the
+                # order field refused it as an invalid choice.
                 self.errors.pop("order", None)
                 if self.adds_a_subtree:
                     # Sending a subtree as its own job is refused, so it is
@@ -226,24 +221,21 @@ class JobForm(WagtailAdminModelForm):
                     )
                 else:
                     advice = _(
-                        "%(name)s was sent to Smartling while you were on this page."
+                        "%(name)s was sent to Smartling while you were on this page. "
                         "Send this page as its own job, or start a new order."
                     )
                 self.add_error("order", advice % {"name": order_already_sent.name})
             else:
                 self.add_error("order", _("Choose an order, or start a new one."))
         elif how_to_send_choice == self.NEW_ORDER and not self.has_error("new_order_name"):
-            # If there is not already a new_order_name error, we run our own
-            # validation on the field.
             name = (data.get("new_order_name") or "").strip()
             if not name:
                 self.add_error("new_order_name", _("Give the order a name."))
             elif name_error := self._order_name_error(name):
                 self.add_error("new_order_name", name_error)
             else:
-                # Left unsaved: an order is written to the database only once a
-                # page has joined it, so a submission that ends up adding
-                # nothing leaves no empty order behind.
+                # Left unsaved. The order is written as the first page joins
+                # it, so a submission that adds no page leaves no empty order.
                 data["order"] = Order(
                     name=name,
                     notes=data.get("new_order_notes") or "",

@@ -193,7 +193,7 @@ def test_a_snippet_added_to_an_order_is_reported_the_same_way(client, superuser)
     response = client.post(url, data, follow=True)
 
     content = messages_shown(response)
-    # Snippets keep the model name wagtail-localize's own message carries.
+    # The message names the snippet's model through _meta.verbose_name.
     assert f"The info snippet '{snippet}' was added to order 'WNP 157'" in content
     assert "has not been sent to Smartling yet" in content
     assert order.order_items.count() == 1
@@ -211,7 +211,7 @@ def test_a_snippet_added_to_an_order_is_reported_the_same_way(client, superuser)
     ],
 )
 def test_the_url_wagtail_localize_advertises_leads_here(url_name, kwargs, view_class):
-    # Editors reach these URLs through wagtail-localize's own buttons
+    # Editors reach these URLs from wagtail-localize's Translate buttons.
     match = resolve(reverse(f"wagtail_localize:{url_name}", kwargs=kwargs))
 
     assert match.func.view_class is view_class

@@ -1050,8 +1050,8 @@ class Job(SyncedModel):
         If all requested locales are already covered by existing jobs, no action is taken.
 
         When an order is given, the page joins that order instead and no job is
-        created here: the order's own job is created when it is submitted. The
-        order may be unsaved, in which case it is saved as the first page
+        created here. The order's job is created when the order is submitted.
+        The order may be unsaved, in which case it is saved as the first page
         joins it.
         """
         # TODO only submit locales that match Smartling target locales
@@ -1074,8 +1074,9 @@ class Job(SyncedModel):
                 return
 
         if order is not None and order.pk is not None:
-            # Try to find the order, but if it has already been sent, then send
-            # a new order.
+            # submitted_at is re-read so the is_draft check below sees a send
+            # that happened after the order was chosen. A deleted order raises
+            # DoesNotExist instead.
             try:
                 order.refresh_from_db(fields=["submitted_at"])
             except Order.DoesNotExist:
@@ -1096,8 +1097,8 @@ class Job(SyncedModel):
 
         if order is not None:
             if order.pk is None:
-                # Saved here, not by the form that builds it, because the form
-                # does not have enough information about what the order has.
+                # The form leaves a new order unsaved, because it cannot tell
+                # whether a page will join.
                 order.save()
             # If order is passed, then the page joins the order, and
             # nothing is sent to Smartling until the order itself is.
