@@ -124,7 +124,9 @@ class BatchItemData(TypedDict):
     # is waited for rather than failing the sync that read it. Smartling
     # documents UPLOADING, UPLOADED, PROCESSING, COMPLETED, FAILED and CANCELED.
     status: str
-    # "errors" is documented as a JSON string, empty for a file Smartling accepted.
+    # Documented as a JSON string and empty for a file Smartling accepted, but
+    # sent as a list of key/message pairs too. A rejected file's errors reach
+    # the blocked job's last_sync_error, which the order's page shows.
     errors: Any
 
 

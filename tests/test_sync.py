@@ -1130,6 +1130,69 @@ class TestAPushResumesTheBatchItOpened:
         assert pending.file_uri == ""
         assert get_batch_uploads_from_responses(responses) == []
 
+    @pytest.mark.parametrize(
+        ("batch_item_errors", "expected_detail"),
+        [
+            ([{"key": "file.parse.error", "message": "could not parse"}], " (could not parse)"),
+            ({"key": "file.parse.error", "message": "could not parse"}, " (could not parse)"),
+            ([{"key": "file.parse.error", "message": ""}], " (file.parse.error)"),
+            ("could not parse", " (could not parse)"),
+            ("", ""),
+            ("really long message " * 40, f" ({('really long message ' * 40)[:149]}\u2026)"),
+        ],
+        ids=[
+            "a list of errors",
+            "one error, not in a list",
+            "an error that names no message",
+            "one string",
+            "nothing said",
+            "an error too long for the job's error field",
+        ],
+    )
+    def test_a_blocked_job_keeps_what_smartling_said_about_the_file(
+        self, batch_item_errors, expected_detail, root_page, smartling_get_batch_status, responses
+    ):
+        """Smartling's own words for the rejection reach last_sync_error, which the order's page shows."""
+        job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
+        pending = job.files.get()
+        file_uri = client.get_file_uri_for_job_file(job_file=pending)
+        smartling_get_batch_status(
+            batch_uid=EARLIER_BATCH_UID,
+            status="ADDING_FILES",
+            files=[{"fileUri": file_uri, "status": "FAILED", "errors": batch_item_errors}],
+        )
+
+        with pytest.raises(SyncJobException):
+            sync_job(job.pk)
+
+        job.refresh_from_db()
+        expected = f"Smartling could not accept {file_uri}{expected_detail} in batch {EARLIER_BATCH_UID}"
+        assert job.last_sync_error == expected
+
+    def test_a_blocked_job_names_every_file_smartling_rejected(self, root_page, smartling_get_batch_status, responses):
+        job = two_file_job(root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
+        first, second = job.files.all()
+        first_uri = client.get_file_uri_for_job_file(job_file=first)
+        second_uri = client.get_file_uri_for_job_file(job_file=second)
+        smartling_get_batch_status(
+            batch_uid=EARLIER_BATCH_UID,
+            status="ADDING_FILES",
+            files=[
+                {"fileUri": first_uri, "status": "FAILED", "errors": "no strings to translate"},
+                {"fileUri": second_uri, "status": "FAILED", "errors": "could not parse"},
+            ],
+        )
+
+        with pytest.raises(SyncJobException):
+            sync_job(job.pk)
+
+        job.refresh_from_db()
+        expected = (
+            f"Smartling could not accept {first_uri} (no strings to translate), "
+            f"{second_uri} (could not parse) in batch {EARLIER_BATCH_UID}"
+        )
+        assert job.last_sync_error == expected
+
     def test_a_file_that_failed_in_a_completed_batch_leaves_its_unsent_siblings_unsent(
         self, root_page, smartling_get_batch_status, responses
     ):

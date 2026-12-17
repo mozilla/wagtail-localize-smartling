@@ -279,7 +279,7 @@ class CreateBatchResponseSerializer(ResponseSerializer):
 class BatchItemSerializer(serializers.Serializer):
     fileUri = serializers.CharField()
     status = serializers.CharField()
-    # Accepts any shape, so a diagnostic the sync never reads cannot fail it.
+    # Accepts any JSON, so a shape this code does not expect cannot fail the sync that reports it.
     errors = serializers.JSONField(allow_null=True, default="")  # pyright: ignore[reportIncompatibleMethodOverride, reportAssignmentType, reportArgumentType]
 
 
