@@ -8,6 +8,7 @@ from wagtail.admin.utils import set_query_params
 
 from wagtail_localize_smartling.constants import UNTRANSLATED_STATUSES
 from wagtail_localize_smartling.models import Job
+from wagtail_localize_smartling.permissions import user_may_resubmit
 from wagtail_localize_smartling.utils import format_smartling_job_url
 
 
@@ -45,11 +46,13 @@ def smartling_edit_translation_message(context):
             # Blocked on its way out, so no status of Smartling's describes it.
             message = _("The latest Smartling job for this translation never reached Smartling.")
 
-        # The same gate the resubmit view applies. A send has nothing left to
-        # offer once every translation it carried has landed, gone to a
-        # translator, been switched off, or moved to a later send.
-        order = latest_job.order
-        if order is not None and latest_job.get_resend_scope().to_send_again:
+        if (
+            user_may_resubmit(context["request"].user)
+            and latest_job.can_be_sent_again
+            # can_be_sent_again has already required an order; this binds it
+            # for the button label.
+            and (order := latest_job.order) is not None
+        ):
             resubmit_url = set_query_params(
                 reverse("wagtail_localize_smartling_retry_job", args=(latest_job.pk,)),
                 {"next": context["request"].path},

@@ -37,6 +37,7 @@ from tests.factories import (
     ProjectFactory,
     block_job_mid_push,
     cancel_at_smartling,
+    submit_order_of_existing_pages,
     submit_order_of_pages,
 )
 
@@ -1776,6 +1777,34 @@ def test_a_later_send_that_took_one_page_leaves_the_other_to_this_send(superuser
     assert scope.taken_over_by_a_later_send == [taken_page]
     assert {translation.source_id for translation in scope.to_send_again} == {stranded_page.pk}
     assert scope.still_with_translators == []
+
+
+def test_a_page_another_order_sent_later_is_left_to_that_order(superuser, root_page, smartling_project):
+    """Nothing stops a page sitting in two orders, and sending it from both has Smartling translate it twice."""
+    order = submit_order_of_pages(root_page, superuser)
+    job = order.jobs.get()
+    cancel_at_smartling(job)
+    page = order.order_items.get().translation_source
+    submit_order_of_existing_pages([page], superuser)
+
+    scope = job.get_resend_scope()
+
+    assert scope.taken_over_by_a_later_send == [page]
+    assert scope.to_send_again == []
+    assert scope.still_with_translators == []
+
+
+def test_a_send_that_belongs_to_no_order_cannot_be_sent_again(superuser, root_page, smartling_project):
+    """A resubmission sends the order, so a job that belongs to none has nothing to send."""
+    order = submit_order_of_pages(root_page, superuser)
+    job = order.jobs.get()
+    cancel_at_smartling(job)
+    assert job.can_be_sent_again
+
+    job.order = None
+    job.save(update_fields=["order"])
+
+    assert not job.can_be_sent_again
 
 
 def test_a_half_pushed_job_leaves_only_the_stranded_page_for_its_replacement(superuser, root_page, smartling_project):

@@ -18,15 +18,17 @@ from tests.factories import cancel_at_smartling, send_to_smartling, submit_order
 pytestmark = pytest.mark.django_db
 
 
-def get_banner_for(translation) -> str | None:
+def get_banner_for(translation, user) -> str | None:
     """
-    The text of the warning the translation edit page draws above the editor.
+    The text of the warning the translation edit page draws for `user`.
 
     None when the page has no warning.
     """
+    request = RequestFactory().get("/admin/")
+    request.user = user
     rendered = Template(
         "{% load wagtail_localize_smartling_admin_tags %}{% smartling_edit_translation_message %}"
-    ).render(Context({"translation": translation, "request": RequestFactory().get("/admin/")}))
+    ).render(Context({"translation": translation, "request": request}))
     banner = BeautifulSoup(rendered, "html.parser").select_one("li.warning")
     return banner.get_text() if banner is not None else None
 
@@ -35,7 +37,7 @@ def test_the_banner_offers_a_resubmit_that_names_the_order(superuser, root_page,
     order = submit_order_of_pages(root_page, superuser)
     cancel_at_smartling(order.jobs.get())
 
-    banner = get_banner_for(order.jobs.get().translations.first())
+    banner = get_banner_for(order.jobs.get().translations.first(), superuser)
 
     assert "cancelled" in banner
     assert "Resubmit" in banner
@@ -54,7 +56,22 @@ def test_the_banner_hides_resubmit_when_the_order_has_moved_on(superuser, root_p
     )
     order.submit(user=superuser, job_name="Second attempt", translations=still_pending)
 
-    banner = get_banner_for(landed_job_translation.translation)
+    banner = get_banner_for(landed_job_translation.translation, superuser)
+
+    assert "cancelled" in banner
+    assert "resubmit" not in banner.lower()
+
+
+def test_the_banner_hides_resubmit_from_an_editor_who_may_not_resubmit(
+    editor_user, superuser, root_page, smartling_project
+):
+    """The resubmit view refuses an editor without the job view permission, so the button would only deny them."""
+    order = submit_order_of_pages(root_page, editor_user)
+    cancel_at_smartling(order.jobs.get())
+    translation = order.jobs.get().translations.first()
+    assert "Resubmit" in get_banner_for(translation, superuser), "This send is one a permitted reader can send again"
+
+    banner = get_banner_for(translation, editor_user)
 
     assert "cancelled" in banner
     assert "resubmit" not in banner.lower()
@@ -63,7 +80,7 @@ def test_the_banner_hides_resubmit_when_the_order_has_moved_on(superuser, root_p
 def test_the_banner_names_a_live_job_without_offering_a_resubmit(superuser, root_page, smartling_project):
     order = submit_order_of_pages(root_page, superuser)
 
-    banner = get_banner_for(order.jobs.get().translations.first())
+    banner = get_banner_for(order.jobs.get().translations.first(), superuser)
 
     assert "managed by Smartling" in banner
     assert "resubmit" not in banner.lower()
@@ -75,7 +92,7 @@ def test_the_banner_hides_resubmit_once_every_locale_has_arrived(superuser, root
     cancel_at_smartling(cancelled_job)
     cancelled_job.job_translations.update(imported_at=timezone.now())
 
-    banner = get_banner_for(cancelled_job.translations.first())
+    banner = get_banner_for(cancelled_job.translations.first(), superuser)
 
     assert "cancelled" in banner
     assert "resubmit" not in banner.lower()
@@ -94,7 +111,7 @@ def test_the_banner_describes_the_send_that_replaced_a_blocked_one(superuser, ro
     assert live_job is not None
     send_to_smartling(live_job)
 
-    banner = get_banner_for(live_job.translations.first())
+    banner = get_banner_for(live_job.translations.first(), superuser)
 
     assert "managed by Smartling" in banner
     assert "never reached Smartling" not in banner
@@ -117,15 +134,15 @@ def test_banner_same_db_query_count_no_matter_how_many_pages_the_send_has(superu
         job.record_sync_failure(ValueError("file rejected by Smartling"), permanent=True, pushing=True)
 
         translation = job.translations.filter(source=stranded_file.translation_source).first()
-        get_banner_for(translation)
+        get_banner_for(translation, superuser)
         with CaptureQueriesContext(connection) as queries:
-            get_banner_for(translation)
+            get_banner_for(translation, superuser)
         return len(queries)
 
     assert query_count_for(page_count=2) == query_count_for(page_count=5)
 
 
-def test_no_banner_on_a_translation_that_smartling_never_saw(root_page):
+def test_no_banner_on_a_translation_that_smartling_never_saw(superuser, root_page):
     page = InfoPageFactory(parent=root_page, title="Never ordered")
     translation_source, _ = TranslationSource.get_or_create_from_instance(page)
     translation = Translation.objects.create(
@@ -133,4 +150,4 @@ def test_no_banner_on_a_translation_that_smartling_never_saw(root_page):
         target_locale=Locale.objects.exclude(pk=translation_source.locale_id).first(),
     )
 
-    assert get_banner_for(translation) is None
+    assert get_banner_for(translation, superuser) is None

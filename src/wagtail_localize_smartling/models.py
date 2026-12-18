@@ -679,7 +679,11 @@ class Job(SyncedModel):
     Translation objects in Wagtail.
     """
 
-    RESUBMIT_SCOPE_PREFETCH = ("files", "job_translations__translation__source", "order__jobs__job_translations")
+    RESUBMIT_SCOPE_PREFETCH = (
+        "files",
+        "job_translations__translation__source",
+        "job_translations__translation__smartling_job_translations",
+    )
 
     # wagtail-localize fields
 
@@ -879,14 +883,10 @@ class Job(SyncedModel):
 
         A resubmission carries only the pages that failed, so a later send
         existing does not mean this one has nothing left.
+
+        Every row this reads is covered by RESUBMIT_SCOPE_PREFETCH, so the send
+        history, which asks this of every job it lists, costs no query per row.
         """
-        # Walks rows, rather than filtering in the database, so that the send
-        # history, which asks this of every job it lists, does not query the
-        # database for each row.
-        later_sends = [job for job in self.order.jobs.all() if job.pk > self.pk] if self.order_id else []
-        translations_a_later_send_carries = {
-            job_translation.translation_id for job in later_sends for job_translation in job.job_translations.all()
-        }
         # A job that never reached translators holds no page at Smartling,
         # whatever its files say they uploaded.
         uploaded_pages = (
@@ -905,7 +905,9 @@ class Job(SyncedModel):
             source_id = translation.source_id  # pyright: ignore[reportAttributeAccessIssue]
             if source_id in uploaded_pages:
                 still_with_translators[source_id] = translation.source
-            elif job_translation.translation_id in translations_a_later_send_carries:
+            # The same page can sit in two orders, so the later send that
+            # carries it need not be in this one.
+            elif any(other_send.job_id > self.pk for other_send in translation.smartling_job_translations.all()):
                 taken_over[source_id] = translation.source
             else:
                 to_send_again.append(translation)
@@ -927,6 +929,18 @@ class Job(SyncedModel):
     def needs_a_new_job(self) -> bool:
         """Whether these translations can now only arrive via a new job."""
         return self.status in UNTRANSLATED_STATUSES or (self.sync_blocked and self.push_is_incomplete)
+
+    @property
+    def can_be_sent_again(self) -> bool:
+        """
+        Whether a new job would carry anything this send never got back.
+
+        True where the send is past rescue, belongs to an order, and still
+        holds translations no later send will deliver.
+
+        Free of queries only on a job prefetched with RESUBMIT_SCOPE_PREFETCH.
+        """
+        return self.needs_a_new_job and self.order_id is not None and bool(self.get_resend_scope().to_send_again)
 
     @classmethod
     def name_is_taken(cls, job_name: str) -> bool:
