@@ -1791,6 +1791,19 @@ def test_a_page_another_order_sent_later_is_left_to_that_order(superuser, root_p
     assert scope.still_with_translators == []
 
 
+def test_a_send_that_belongs_to_no_order_cannot_be_sent_again(superuser, root_page, smartling_project):
+    """A resubmission sends the order, so a job that belongs to none has nothing to send."""
+    order = submit_order_of_pages(root_page, superuser)
+    job = order.jobs.get()
+    cancel_at_smartling(job)
+    assert job.can_be_sent_again
+
+    job.order = None
+    job.save(update_fields=["order"])
+
+    assert not job.can_be_sent_again
+
+
 def test_a_half_pushed_job_leaves_only_the_stranded_page_for_its_replacement(superuser, root_page, smartling_project):
     order = submit_order_of_pages(root_page, superuser, page_count=2)
     job = order.jobs.get()

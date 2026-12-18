@@ -928,6 +928,18 @@ class Job(SyncedModel):
         """Whether these translations can now only arrive via a new job."""
         return self.status in UNTRANSLATED_STATUSES or (self.sync_blocked and self.push_is_incomplete)
 
+    @property
+    def can_be_sent_again(self) -> bool:
+        """
+        Whether a new job would carry anything this send never got back.
+
+        True where the send is past rescue, belongs to an order, and still
+        holds translations no later send will deliver.
+
+        Free of queries only on a job prefetched with RESUBMIT_SCOPE_PREFETCH.
+        """
+        return self.needs_a_new_job and self.order_id is not None and bool(self.get_resend_scope().to_send_again)
+
     @classmethod
     def name_is_taken(cls, job_name: str) -> bool:
         """Whether a job of this name exists, regardless of casing."""
