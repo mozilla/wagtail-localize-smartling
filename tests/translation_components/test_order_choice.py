@@ -14,7 +14,9 @@ from bs4 import BeautifulSoup
 from django.contrib.auth.models import User
 from django.forms.utils import ErrorDict
 from django.http import HttpResponse
+from django.urls import reverse
 from django.utils import timezone
+from pytest_django.asserts import assertRedirects
 from pytest_mock import MockerFixture
 from wagtail.models import Page
 from wagtail_localize.views import submit_translations
@@ -69,6 +71,17 @@ def has_open_order_dropdown(response: HttpResponse) -> bool:
     """Whether the "Open order" dropdown is on the page at all."""
     soup = BeautifulSoup(response.content.decode(), "html.parser")
     return soup.select_one(f'select[name="{COMPONENT_PREFIX}-order"]') is not None
+
+
+def get_order_name_in_the_form(response: HttpResponse) -> str:
+    """The order name a browser would post back from the rendered submit page."""
+    soup = BeautifulSoup(response.content.decode(), "html.parser")
+    return soup.select_one(f'input[name="{COMPONENT_PREFIX}-new_order_name"]').get("value", "")
+
+
+def get_submission_redirect_url(page: Page) -> str:
+    """Where an accepted submission lands: the explorer for the page's parent."""
+    return reverse("wagtailadmin_explore", kwargs={"parent_page_id": page.get_parent().pk})
 
 
 def add_child_pages(page: Page, count: int) -> None:
@@ -527,49 +540,110 @@ def test_sending_a_subtree_now_is_refused(client, page, superuser):
     assert wls_models.Order.objects.count() == 0
 
 
-def test_sending_now_is_allowed_for_a_page_with_descendants_when_the_prefilled_name_is_untouched(
+def test_sending_now_is_allowed_when_the_suggested_order_name_is_taken_mid_edit(
     client, page, superuser, smartling_project
 ):
     add_child_pages(page, count=1)
     client.force_login(superuser)
+    posted_order_name = get_order_name_in_the_form(client.get(get_submit_url(page)))
     assert wls_models.Job.objects.count() == 0
-    assert wls_models.Order.objects.count() == 0
 
-    client.post(get_submit_url(page), build_submit_data(page, new_order_name=page.title))
-
-    assert wls_models.Job.objects.count() == 1
+    # Someone else opens an order under the suggested name before this form is sent.
+    OrderFactory(submitted_at=None, created_by=superuser, name=page.title)
     assert wls_models.Order.objects.count() == 1
 
+    # Send the page now, as its own job.
+    response = client.post(get_submit_url(page), build_submit_data(page, new_order_name=posted_order_name))
 
-def test_a_new_order_for_a_subtree_is_named_after_its_root_page(client, page, superuser):
+    assertRedirects(response, get_submission_redirect_url(page))
+    assert wls_models.Job.objects.count() == 1
+    # Sending now puts the page in an order of its own, beside the clashing one.
+    assert wls_models.Order.objects.count() == 2
+
+
+def test_adding_to_an_open_order_is_allowed_when_the_suggested_order_name_is_taken_mid_edit(client, page, superuser):
+    open_order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
+    add_child_pages(page, count=1)
+    client.force_login(superuser)
+    posted_order_name = get_order_name_in_the_form(client.get(get_submit_url(page)))
+
+    # Someone else opens an order under the suggested name before this form is sent.
+    OrderFactory(submitted_at=None, created_by=superuser, name=page.title)
+    assert wls_models.Order.objects.count() == 2
+
+    response = client.post(
+        get_submit_url(page),
+        build_submit_data(page, how_to_send_choice="existing", order=open_order.pk, new_order_name=posted_order_name),
+    )
+
+    assertRedirects(response, get_submission_redirect_url(page))
+    assert open_order.order_items.count() == 1
+    # The page joined an open order, so no new Orders were created.
+    assert wls_models.Order.objects.count() == 2
+
+
+def test_sending_now_is_refused_when_the_suggested_order_name_is_typed_in(client, page, superuser, smartling_project):
+    add_child_pages(page, count=1)
+    client.force_login(superuser)
+
+    response = client.post(get_submit_url(page), build_submit_data(page, new_order_name=page.title))
+
+    assert "The value of 'Order name' is not valid for this choice." in get_response_text(response)
+    assert wls_models.Job.objects.count() == 0
+
+
+def test_a_new_order_for_a_subtree_offers_the_name_of_its_root_page(client, page, superuser):
     add_child_pages(page, count=1)
     client.force_login(superuser)
 
     response = client.get(get_submit_url(page))
 
-    assert get_component_form(response)["new_order_name"].value() == page.title
+    order_name_field = get_component_form(response)["new_order_name"]
+    assert order_name_field.help_text == f"Leave this empty to name the order '{page.title}'."
+    assert not order_name_field.value()
     soup = BeautifulSoup(response.content.decode(), "html.parser")
-    order_name_field = soup.select_one(f'input[name="{COMPONENT_PREFIX}-new_order_name"]')
-    assert order_name_field["value"] == page.title
+    rendered_field = soup.select_one(f'input[name="{COMPONENT_PREFIX}-new_order_name"]')
+    assert not rendered_field.get("value")
 
 
-def test_a_page_without_descendants_does_not_prefill_an_order_name(client, page, superuser):
+def test_a_new_order_for_a_subtree_left_unnamed_takes_the_name_of_its_root_page(client, page, superuser):
+    add_child_pages(page, count=1)
+    client.force_login(superuser)
+    assert wls_models.Order.objects.count() == 0
+
+    client.post(get_submit_url(page), build_submit_data(page, how_to_send_choice="new", new_order_name=""))
+
+    assert wls_models.Order.objects.get().name == page.title
+
+
+def test_a_new_order_for_a_subtree_left_unnamed_is_refused_once_the_suggested_name_is_taken(client, page, superuser):
+    OrderFactory(submitted_at=None, created_by=superuser, name=page.title)
+    add_child_pages(page, count=1)
+    client.force_login(superuser)
+    assert wls_models.Order.objects.count() == 1
+
+    response = client.post(get_submit_url(page), build_submit_data(page, how_to_send_choice="new", new_order_name=""))
+
+    assert "Give the order a name." in get_response_text(response)
+    assert wls_models.Order.objects.count() == 1
+
+
+def test_a_page_without_descendants_is_offered_no_order_name(client, page, superuser):
     client.force_login(superuser)
 
     response = client.get(get_submit_url(page))
 
-    assert not get_component_form(response)["new_order_name"].value()
+    assert not get_component_form(response)["new_order_name"].help_text
 
 
 def test_a_name_already_taken_is_not_offered_for_a_subtree(client, page, superuser):
-    # The page title is already an open order's name, so it is not prefilled.
     OrderFactory(submitted_at=None, created_by=superuser, name=page.title)
     add_child_pages(page, count=1)
     client.force_login(superuser)
 
     response = client.get(get_submit_url(page))
 
-    assert not get_component_form(response)["new_order_name"].value()
+    assert not get_component_form(response)["new_order_name"].help_text
 
 
 def test_an_order_sent_while_the_form_was_open_is_refused_with_a_choice(client, page, superuser):

@@ -61,6 +61,7 @@ class JobForm(WagtailAdminModelForm):
             # This value is saved as Order.name, so it cannot be longer than that field.
             max_length=Order._meta.get_field("name").max_length,  # pyright: ignore[reportAttributeAccessIssue]
         )
+        self.suggested_order_name = ""
         if self.descendant_count:
             # A page with descendants may be sent as a subtree, which has to go
             # into an order, so the page title is offered as the order name. A
@@ -68,7 +69,10 @@ class JobForm(WagtailAdminModelForm):
             # so a name _get_order_name_error refuses is not offered.
             suggested_order_name = str(source_object_instance)[: self.fields["new_order_name"].max_length]
             if not self._get_order_name_error(suggested_order_name):
-                self.fields["new_order_name"].initial = suggested_order_name
+                self.suggested_order_name = suggested_order_name
+                self.fields["new_order_name"].help_text = _("Leave this empty to name the order '%(name)s'.") % {
+                    "name": suggested_order_name
+                }
         self.fields["due_date"].help_text = _(
             "Applies to this job, or to the new order. Adding to an open order "
             "leaves that order's due date alone. Change it on the order."
@@ -186,14 +190,13 @@ class JobForm(WagtailAdminModelForm):
             )
             return cleaned_data
 
-        # A field the editor changed is refused when the chosen radio never
-        # reads it. Dropping it silently would send a page to Smartling that
-        # the editor meant for an order. A prefilled value left untouched stays
-        # out of changed_data, so it passes.
+        # A filled-in field is refused when the chosen radio never reads it.
+        # Dropping it silently would send a page to Smartling that the editor
+        # meant for an order.
         fields_that_should_be_empty_but_are_not = [
             self.fields[field_name].label
             for field_name in self.FIELDS_THAT_SHOULD_BE_EMPTY[how_to_send_choice]
-            if cleaned_data.get(field_name) and field_name in self.changed_data
+            if cleaned_data.get(field_name)
         ]
         if fields_that_should_be_empty_but_are_not:
             self.add_error(
@@ -228,7 +231,10 @@ class JobForm(WagtailAdminModelForm):
             else:
                 self.add_error("order", _("Choose an order, or start a new one."))
         elif how_to_send_choice == self.NEW_ORDER and not self.has_error("new_order_name"):
-            order_name = (cleaned_data.get("new_order_name") or "").strip()
+            # An empty field takes the name the help text offered. __init__
+            # leaves that suggestion empty when the name is not free, so the
+            # check below asks for a name instead.
+            order_name = (cleaned_data.get("new_order_name") or "").strip() or self.suggested_order_name
             if not order_name:
                 self.add_error("new_order_name", _("Give the order a name."))
             elif name_error := self._get_order_name_error(order_name):
