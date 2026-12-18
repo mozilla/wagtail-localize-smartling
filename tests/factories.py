@@ -1,3 +1,4 @@
+from collections.abc import Iterable
 from typing import Any, NamedTuple
 
 import factory
@@ -159,19 +160,31 @@ class WagtailUserFactory(factory.django.DjangoModelFactory):
     is_active = True
 
 
+def add_page_to_order(order: wls_models.Order, translation_source: TranslationSource, user) -> None:
+    """Put a page in an order, for every locale the page can be translated into."""
+    order_item = wls_models.OrderItem.objects.create(order=order, translation_source=translation_source, added_by=user)
+    order_item.translations.set(
+        Translation.objects.get_or_create(source=translation_source, target_locale=locale)[0]
+        for locale in Locale.objects.exclude(pk=translation_source.locale_id)
+    )
+
+
 def submit_order_of_pages(root_page, user, *, page_count: int = 1) -> wls_models.Order:
     """An order of freshly built pages, sent to Smartling the way an editor sends it."""
     order = OrderFactory(submitted_at=None, created_by=user)
     for index in range(page_count):
         page = InfoPageFactory(parent=root_page, title=f"{order.name} page {index + 1}")
         translation_source, _ = TranslationSource.get_or_create_from_instance(page)
-        order_item = wls_models.OrderItem.objects.create(
-            order=order, translation_source=translation_source, added_by=user
-        )
-        order_item.translations.set(
-            Translation.objects.get_or_create(source=translation_source, target_locale=locale)[0]
-            for locale in Locale.objects.exclude(pk=translation_source.locale_id)
-        )
+        add_page_to_order(order, translation_source, user)
+    order.submit(user=user)
+    return order
+
+
+def submit_order_of_existing_pages(translation_sources: Iterable[TranslationSource], user) -> wls_models.Order:
+    """An order of pages that an earlier order already sent, sent to Smartling the way an editor sends it."""
+    order = OrderFactory(submitted_at=None, created_by=user)
+    for translation_source in translation_sources:
+        add_page_to_order(order, translation_source, user)
     order.submit(user=user)
     return order
 

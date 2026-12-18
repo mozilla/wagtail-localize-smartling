@@ -22,7 +22,7 @@ from wagtail.models import Locale
 from .components import LandedTranslationsPanel
 from .forms import ResubmitOrderForm
 from .models import Job, NothingToTranslateError, Project, ResendScope
-from .permissions import job_permission_policy
+from .permissions import job_permission_policy, user_may_resubmit
 from .templatetags.wagtail_localize_smartling_admin_tags import smartling_job_url
 from .utils import (
     format_smartling_project_url,
@@ -130,6 +130,11 @@ class SmartlingResubmitJobView(  # pyright: ignore[reportIncompatibleMethodOverr
         )
 
     def dispatch(self, request, *args, **kwargs):
+        # PermissionCheckedMixin checks this too, but not until super().dispatch()
+        # below, which the branches that name the order return before reaching.
+        if not user_may_resubmit(request.user):
+            return permission_denied(request)
+
         self.object = self.get_object()
         if not self.object.needs_a_new_job:
             return permission_denied(request)

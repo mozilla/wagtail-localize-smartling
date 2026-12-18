@@ -1,5 +1,6 @@
 import pytest
 
+from django.contrib.auth import get_user_model
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
@@ -23,6 +24,7 @@ from tests.factories import (
     OrderFactory,
     block_job_mid_push,
     cancel_at_smartling,
+    submit_order_of_existing_pages,
     submit_order_of_pages,
 )
 from tests.views.helpers import get_form_errors, reported_message_levels, reported_messages, resubmit_url
@@ -54,6 +56,23 @@ def test_get_resubmit_job_denied_without_appropriate_user_permission(client, reg
     url = reverse("wagtail_localize_smartling_retry_job", args=[cancelled_smartling_job.id])
     response = client.get(url)
     assertRedirects(response, WAGTAIL_ADMIN_HOME)
+
+
+def test_a_send_with_nothing_left_still_refuses_a_user_without_the_job_permission(
+    client, editor_user, superuser, root_page, smartling_project
+):
+    order = submit_order_of_pages(root_page, superuser)
+    cancelled_job = order.jobs.get()
+    cancel_at_smartling(cancelled_job)
+    # The replacement carries the whole order, which is what leaves the
+    # cancelled send with nothing of its own.
+    order.submit(user=superuser, job_name="Second attempt")
+    client.force_login(editor_user)
+
+    response = client.get(resubmit_url(cancelled_job))
+
+    assertRedirects(response, WAGTAIL_ADMIN_HOME)
+    assert order.name not in reported_messages(response)
 
 
 def test_get_resubmit_job_with_allowed_user_permission_succeeds(client, smartling_reporter, cancelled_smartling_job):
@@ -233,7 +252,7 @@ def test_the_screens_agree_once_a_half_pushed_send_has_been_replaced(client, sup
     # Newest send first: the replaced one keeps reporting its failure, which is
     # what happened, and neither offers an action that would send it again.
     assert [row.push_is_blocked for row in history] == [False, True]
-    assert [row.can_be_resubmitted for row in history] == [False, False]
+    assert [row.reader_may_resubmit for row in history] == [False, False]
 
 
 def test_a_replaced_send_stops_colouring_the_order_once_its_pages_land(client, superuser, root_page, smartling_project):
@@ -358,6 +377,23 @@ def test_a_send_whose_pages_the_replacement_took_over_cannot_be_sent_again(
     assert order.jobs.count() == 2
 
 
+def test_a_send_whose_page_another_order_took_over_cannot_be_sent_again(
+    client, superuser, root_page, smartling_project
+):
+    """A second order already carries this page, so resending would pay Smartling to translate it twice."""
+    order = submit_order_of_pages(root_page, superuser)
+    cancelled_job = order.jobs.get()
+    cancel_at_smartling(cancelled_job)
+    submit_order_of_existing_pages([order.order_items.get().translation_source], superuser)
+    client.force_login(superuser)
+
+    response = client.post(resubmit_url(cancelled_job), {"job_name": "Third attempt"})
+
+    assertRedirects(response, ORDERS_INDEX)
+    assert "nothing left to send" in reported_messages(response)
+    assert order.jobs.count() == 1
+
+
 def test_a_resend_leaves_behind_only_the_pages_the_later_send_took(client, superuser, root_page, smartling_project):
     """A later send can take one page of an order and leave another, which this send still owes."""
     order = submit_order_of_pages(root_page, superuser, page_count=2)
@@ -395,6 +431,30 @@ def test_the_confirmation_screen_costs_the_same_however_many_pages_the_order_hol
         return len(queries)
 
     assert query_count_for(page_count=2) == query_count_for(page_count=5)
+
+
+def test_send_history_db_query_count_consistent_regardless_of_send_count(
+    smartling_reporter, superuser, root_page, smartling_project
+):
+    def query_count_for(send_count: int) -> int:
+        order = submit_order_of_pages(root_page, superuser)
+        cancel_at_smartling(order.jobs.get())
+        for send_number in range(2, send_count + 1):
+            order.submit(user=superuser, job_name=f"{order.name} send {send_number}")
+            cancel_at_smartling(order.jobs.order_by("pk").last())
+        # Read fresh: Django caches a user's permissions on the instance it
+        # first looked them up for.
+        reader = get_user_model().objects.get(pk=smartling_reporter.pk)
+
+        with CaptureQueriesContext(connection) as queries:
+            links = [row.resubmit_url for row in build_send_history(order, reader)]
+
+        assert [bool(link) for link in links] == [True] + [False] * (send_count - 1), (
+            "Every send but the newest was taken over by a later one"
+        )
+        return len(queries)
+
+    assert query_count_for(send_count=2) == query_count_for(send_count=5)
 
 
 def test_a_job_that_belongs_to_no_order_cannot_be_resubmitted(client, superuser, cancelled_smartling_job):
