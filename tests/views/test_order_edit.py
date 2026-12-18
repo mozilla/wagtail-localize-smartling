@@ -1,5 +1,3 @@
-import html
-
 import pytest
 
 from bs4 import BeautifulSoup
@@ -14,6 +12,7 @@ from wagtail_localize_smartling import models as wls_models
 
 from testapp.factories import InfoPageFactory
 from tests.factories import OrderFactory
+from tests.views.helpers import reported_messages
 
 
 pytestmark = pytest.mark.django_db
@@ -32,16 +31,6 @@ def text_of(content: str, selector: str) -> str:
     element = BeautifulSoup(content, "html.parser").select_one(selector)
     assert element is not None, f"No {selector} on the page"
     return " ".join(element.get_text().split())
-
-
-def reported_messages(response) -> str:
-    """
-    The messages as the screen reads them.
-
-    Wagtail renders each one through a template, so what is stored is escaped
-    HTML padded with newlines: an apostrophe in the copy arrives as &#x27;.
-    """
-    return " ".join(" ".join(html.unescape(str(message)).split()) for message in response.context["messages"])
 
 
 def ordered_translations(source):

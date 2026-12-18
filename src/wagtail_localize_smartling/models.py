@@ -5,7 +5,7 @@ import uuid
 from collections.abc import Iterable
 from datetime import datetime
 from functools import lru_cache
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from django.conf import settings
 from django.contrib.auth.models import AbstractBaseUser
@@ -99,6 +99,8 @@ class JobTranslation(models.Model):
     )
     imported_at = models.DateTimeField(null=True, editable=False)
     content_hash = models.CharField(max_length=64, blank=True, editable=False)
+
+    translation_id: int
 
     class Meta:
         unique_together = ["job", "translation"]
@@ -215,6 +217,11 @@ class OrderState(models.TextChoices):
     PARTIALLY_LANDED = "partially_landed", _("Partially landed")
     COMPLETE = "complete", _("Complete")
     CANCELLED = "cancelled", _("Cancelled")
+
+
+# The states where the latest send stalled: it was cancelled or deleted at
+# Smartling, or was blocked on its way out.
+ORDER_STATES_NEEDING_ATTENTION = (OrderState.FAILED, OrderState.CANCELLED)
 
 
 def get_order_state_case() -> Case:
@@ -402,6 +409,11 @@ class Order(models.Model):
     @property
     def is_draft(self) -> bool:
         return self.submitted_at is None
+
+    @property
+    def dropped_page_names(self) -> str:
+        """The pages the last submit() left out."""
+        return ", ".join(item.translation_source.object_repr for item in self.dropped_order_items)
 
     def get_latest_job(self) -> "Job | None":
         """Return the most recent Job created for this order."""
@@ -642,6 +654,19 @@ class OrderItem(models.Model):
         return f"{self.translation_source} in {self.order}"
 
 
+class ResendScope(NamedTuple):
+    """
+    What a new job for one send would carry, and the pages it would leave behind.
+
+    The three lists are disjoint. Every page the send has not got back appears
+    in exactly one of them.
+    """
+
+    to_send_again: list[Translation]
+    still_with_translators: list[TranslationSource]
+    taken_over_by_a_later_send: list[TranslationSource]
+
+
 @register_translation_component(
     required=smartling_settings.REQUIRED,
     heading=_("Mark translation for Smartling processing"),
@@ -653,6 +678,12 @@ class Job(SyncedModel):
     Represents a job in Smartling and its links to TranslationSource and
     Translation objects in Wagtail.
     """
+
+    RESUBMIT_SCOPE_PREFETCH = (
+        "files",
+        "job_translations__translation__source",
+        "job_translations__translation__smartling_job_translations",
+    )
 
     # wagtail-localize fields
 
@@ -731,6 +762,7 @@ class Job(SyncedModel):
 
     order_id: int | None
     files: "RelatedManager[JobFile]"
+    job_translations: "RelatedManager[JobTranslation]"
 
     base_form_class = JobForm
     panels = [FieldPanel("due_date")]
@@ -843,10 +875,70 @@ class Job(SyncedModel):
         job_files = JobFile.objects.filter(job=OuterRef("pk"))
         return Q(translation_job_uid="") | ~Q(Exists(job_files)) | Q(Exists(job_files.filter(file_uri="")))
 
+    def get_resend_scope(self) -> ResendScope:
+        """
+        Sort what this send never got back into what a new job carries and what it does not.
+
+        A resubmission carries only the pages that failed, so a later send
+        existing does not mean this one has nothing left.
+
+        Every row this reads is covered by RESUBMIT_SCOPE_PREFETCH, so the send
+        history, which asks this of every job it lists, costs no query per row.
+        """
+        # A job that never reached translators holds no page at Smartling,
+        # whatever its files say they uploaded.
+        uploaded_pages = (
+            set()
+            if self.status in UNTRANSLATED_STATUSES
+            else {job_file.translation_source_id for job_file in self.files.all() if job_file.file_uri}
+        )
+
+        to_send_again: list[Translation] = []
+        still_with_translators: dict[int, TranslationSource] = {}
+        taken_over: dict[int, TranslationSource] = {}
+        for job_translation in self.job_translations.all():
+            translation = job_translation.translation
+            if job_translation.imported_at is not None or not translation.enabled:
+                continue
+            source_id = translation.source_id  # pyright: ignore[reportAttributeAccessIssue]
+            if source_id in uploaded_pages:
+                still_with_translators[source_id] = translation.source
+            # The same page can sit in two orders, so the later send that
+            # carries it need not be in this one.
+            elif any(other_send.job_id > self.pk for other_send in translation.smartling_job_translations.all()):
+                taken_over[source_id] = translation.source
+            else:
+                to_send_again.append(translation)
+
+        # A page is still sent when a later send took only some of its locales.
+        pages_being_sent = {
+            translation.source_id  # pyright: ignore[reportAttributeAccessIssue]
+            for translation in to_send_again
+        }
+        return ResendScope(
+            to_send_again=to_send_again,
+            still_with_translators=list(still_with_translators.values()),
+            taken_over_by_a_later_send=[
+                source for source_id, source in taken_over.items() if source_id not in pages_being_sent
+            ],
+        )
+
     @property
     def needs_a_new_job(self) -> bool:
         """Whether these translations can now only arrive via a new job."""
         return self.status in UNTRANSLATED_STATUSES or (self.sync_blocked and self.push_is_incomplete)
+
+    @property
+    def can_be_sent_again(self) -> bool:
+        """
+        Whether a new job would carry anything this send never got back.
+
+        True where the send is past rescue, belongs to an order, and still
+        holds translations no later send will deliver.
+
+        Free of queries only on a job prefetched with RESUBMIT_SCOPE_PREFETCH.
+        """
+        return self.needs_a_new_job and self.order_id is not None and bool(self.get_resend_scope().to_send_again)
 
     @classmethod
     def name_is_taken(cls, job_name: str) -> bool:

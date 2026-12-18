@@ -11,11 +11,16 @@ from django.utils.translation import gettext_lazy as _
 
 from .api.types import JobStatus
 from .constants import UNTRANSLATED_STATUSES
+from .models import Job
+from .permissions import user_may_resubmit
 from .utils import format_smartling_job_url
 
 
 if TYPE_CHECKING:
-    from .models import Job, Order
+    from django.contrib.auth.base_user import AbstractBaseUser
+    from django.contrib.auth.models import AnonymousUser
+
+    from .models import Order
 
 
 @dataclasses.dataclass
@@ -23,7 +28,7 @@ class SendRow:
     job: "Job"
     file_count: int
     locale_count: int
-    is_latest_send: bool
+    reader: "AbstractBaseUser | AnonymousUser"
 
     @property
     def push_is_blocked(self) -> bool:
@@ -58,26 +63,27 @@ class SendRow:
         return format_smartling_job_url(self.job)
 
     @property
-    def can_be_resubmitted(self) -> bool:
-        """Whether this send's translations can still arrive under a new job."""
-        # Only the newest send: an earlier one's locales are either already
-        # landed, or with Smartling under the send that replaced it.
-        return self.is_latest_send and self.job.status in UNTRANSLATED_STATUSES
+    def reader_may_resubmit(self) -> bool:
+        """Whether this row's reader can still have these translations under a new job."""
+        # Asked per row rather than once for the list: Django caches a user's
+        # permissions on the instance, so every row after the first requires no
+        # extra database queries.
+        return user_may_resubmit(self.reader) and self.job.can_be_sent_again
 
     @property
     def resubmit_url(self) -> str:
-        if not self.can_be_resubmitted:
+        if not self.reader_may_resubmit:
             return ""
         return reverse("wagtail_localize_smartling_retry_job", args=(self.job.pk,))
 
 
-def build_send_history(order: "Order") -> list[SendRow]:
-    """Every send of this order, newest first."""
+def build_send_history(order: "Order", reader) -> list[SendRow]:
+    """Every send of this order, newest first, offering `reader` a resubmit only where permitted."""
     jobs = list(
         order.jobs.select_related("project", "user")
         # A failed send reads its files, to say whether it got everything it
         # was carrying to Smartling.
-        .prefetch_related("files")
+        .prefetch_related(*Job.RESUBMIT_SCOPE_PREFETCH)
         .annotate(
             # distinct, because the joins multiply each other's rows. The
             # locales are counted across the whole send.
@@ -93,7 +99,7 @@ def build_send_history(order: "Order") -> list[SendRow]:
             job=job,
             file_count=job.file_count,  # pyright: ignore[reportAttributeAccessIssue]
             locale_count=job.locale_count,  # pyright: ignore[reportAttributeAccessIssue]
-            is_latest_send=job is jobs[-1],
+            reader=reader,
         )
         for job in jobs
     ]
