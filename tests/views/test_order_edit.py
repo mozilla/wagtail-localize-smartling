@@ -440,6 +440,29 @@ def test_a_job_name_problem_is_reported_as_a_failed_send(client, superuser, root
     )
 
 
+def test_a_send_that_lost_race_says_order_was_already_sent(client, superuser, root_page, mocker):
+    """
+    An order sent between this screen loading and this click is not an outage,
+    so the editor is told what happened rather than asked to try again.
+    """
+    order = draft_order_with_one_page(InfoPageFactory(parent=root_page), superuser)
+    submit = mocker.patch.object(wls_models.Order, "submit", side_effect=wls_models.OrderAlreadySubmitted(order))
+    client.force_login(superuser)
+
+    response = client.post(
+        edit_url(order),
+        {"name": order.name, "notes": "", "due_date": "", "action-submit-order": "1"},
+    )
+
+    # Without require_draft, submit() sends the order a second time instead of
+    # raising, and the editor is never told.
+    assert submit.call_args.kwargs["require_draft"] is True
+    assert response.url == inspect_url(order)
+    assert f"'{order}' was sent to Smartling and can no longer be edited" in reported_messages(
+        client.get(inspect_url(order))
+    )
+
+
 def test_the_draft_screen_warns_before_leaving_out_a_page_with_no_locale(client, superuser, root_page):
     order = draft_order_with_one_page(InfoPageFactory(parent=root_page, title="Firefox release notes"), superuser)
     page_with_no_locale = InfoPageFactory(parent=root_page, title="Nobody ticked a locale")

@@ -4,6 +4,8 @@ import pytest
 
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
+from django.db import connection
+from django.db.models.query import QuerySet
 from django.db.utils import DatabaseError, IntegrityError
 from django.urls import reverse
 from django.utils import timezone
@@ -35,6 +37,7 @@ from tests.factories import (
     OrderFactory,
     OrderItemFactory,
     ProjectFactory,
+    add_page_to_order,
     block_job_mid_push,
     cancel_at_smartling,
     submit_order_of_existing_pages,
@@ -1074,6 +1077,121 @@ def test_submitting_an_order_with_nothing_left_to_send_is_refused(root_page, loc
 
     assert wls_models.Job.objects.exists() is False
     assert order.is_draft is True
+
+
+def test_submitting_a_draft_that_was_sent_in_the_meantime_is_refused(root_page, locales, superuser, smartling_project):
+    """
+    Two editors sending one draft would otherwise be given a numbered name
+    each and send the same pages to Smartling twice.
+    """
+    order = OrderFactory(submitted_at=None, created_by=superuser)
+    source = TranslationSourceFactory(source_instance=root_page)
+    OrderItemFactory(
+        order=order,
+        translation_source=source,
+        added_by=superuser,
+        translations=[Translation.objects.create(source=source, target_locale=target_locales()[0])],
+    )
+    order.submit(user=superuser)
+
+    with pytest.raises(wls_models.OrderAlreadySubmitted) as already_submitted:
+        wls_models.Order.objects.get(pk=order.pk).submit(user=superuser, require_draft=True)
+
+    assert already_submitted.value.order.pk == order.pk
+    assert order.jobs.count() == 1
+
+
+def test_submitting_an_order_that_was_deleted_reports_nothing_to_translate(
+    root_page, locales, superuser, smartling_project
+):
+    """Both send screens word NothingToTranslateError for the editor themselves."""
+    order = OrderFactory(submitted_at=None, created_by=superuser)
+    source = TranslationSourceFactory(source_instance=root_page)
+    OrderItemFactory(
+        order=order,
+        translation_source=source,
+        added_by=superuser,
+        translations=[Translation.objects.create(source=source, target_locale=target_locales()[0])],
+    )
+    wls_models.Order.objects.filter(pk=order.pk).delete()
+
+    with pytest.raises(wls_models.NothingToTranslateError, match="no longer exists"):
+        order.submit(user=superuser)
+
+    assert wls_models.Job.objects.exists() is False
+
+
+def create_order_of_one_page(root_page, user, title: str) -> tuple[wls_models.Order, TranslationSource]:
+    """A draft order holding one page, ordered in every locale the page has."""
+    source, _ = TranslationSource.get_or_create_from_instance(InfoPageFactory(parent=root_page, title=title))
+    order = wls_models.Order.objects.create(name=title, created_by=user)
+    add_page_to_order(order, source, user)
+    return order, source
+
+
+def record_order_lock_and_page_read(mocker) -> list[tuple[str, int]]:
+    """
+    Each step the code takes on the order row, with the transaction depth it
+    was taken at.
+    """
+    steps: list[tuple[str, int]] = []
+    take_lock = QuerySet.select_for_update
+    read_pages = wls_models.Order.get_order_items_to_send
+
+    def record_lock(queryset, *args, **kwargs):
+        if queryset.model is wls_models.Order:
+            steps.append(("locked the order", len(connection.savepoint_ids)))
+        return take_lock(queryset, *args, **kwargs)
+
+    def record_read(order, **kwargs):
+        steps.append(("read the order's pages", len(connection.savepoint_ids)))
+        return read_pages(order, **kwargs)
+
+    # The call is spied on rather than the SQL, because SQLite emits no
+    # FOR UPDATE and would answer nothing on half the test matrix.
+    mocker.patch.object(QuerySet, "select_for_update", autospec=True, side_effect=record_lock)
+    mocker.patch.object(wls_models.Order, "get_order_items_to_send", autospec=True, side_effect=record_read)
+    return steps
+
+
+def test_submitting_an_order_locks_it_before_reading_the_pages_it_will_send(
+    root_page, locales, superuser, smartling_project, mocker
+):
+    """A read of the order's contents means nothing until the row is held."""
+    order, _source = create_order_of_one_page(root_page, superuser, "Firefox release notes")
+    steps = record_order_lock_and_page_read(mocker)
+    depth_inside_submit = len(connection.savepoint_ids) + 1
+
+    order.submit(user=superuser)
+
+    assert steps == [
+        ("locked the order", depth_inside_submit),
+        ("read the order's pages", depth_inside_submit),
+    ]
+
+
+def test_adding_a_page_to_an_order_locks_the_order_in_a_transaction(
+    root_page, locales, superuser, smartling_project, mocker
+):
+    """
+    select_for_update() raises outside a transaction on PostgreSQL, and this
+    entry point is public, so it opens one rather than relying on its caller.
+    """
+    order = wls_models.Order.objects.create(name="Firefox release notes", created_by=superuser)
+    source, _ = TranslationSource.get_or_create_from_instance(InfoPageFactory(parent=root_page, title="Joining page"))
+    steps = record_order_lock_and_page_read(mocker)
+    depth_inside_the_add = len(connection.savepoint_ids) + 1
+
+    wls_models.Job.get_or_create_from_source_and_translation_data(
+        source,
+        [Translation.objects.create(source=source, target_locale=Locale.objects.get(language_code="fr"))],
+        user=superuser,
+        due_date=None,
+        order=order,
+    )
+
+    assert steps == [("locked the order", depth_inside_the_add)]
+    assert order.order_items.count() == 1
 
 
 @pytest.mark.parametrize(

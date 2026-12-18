@@ -254,6 +254,14 @@ class NothingToTranslateError(ValueError):
     """An order whose every page is left out of the send, so no job is made."""
 
 
+class OrderAlreadySubmitted(Exception):
+    """Raised when an order that has been sent is asked to be edited or sent again."""
+
+    def __init__(self, order: "Order"):
+        super().__init__(f"Order {order.pk} has been submitted")
+        self.order = order
+
+
 class Order(models.Model):
     """
     A batch of pages submitted to Smartling together, with the metadata that
@@ -557,35 +565,63 @@ class Order(models.Model):
         job_name: str | None = None,
         items: "Iterable[OrderItem] | None" = None,
         translations: Iterable[Translation] | None = None,
+        require_draft: bool = False,
     ) -> "Job":
-        """Create the one Smartling job that carries every page of this order."""
+        """
+        Create the one Smartling job that carries every page of this order.
+
+        With require_draft, an order that another request has already sent
+        raises OrderAlreadySubmitted instead of being sent a second time. The
+        resend path leaves it off: resending a sent order is what it is for.
+        """
         # A due date that has already passed reaches translators as overdue on
         # arrival, which is worse than none.
         due_date = self.due_date if self.due_date and self.due_date >= timezone.now() else None
         self.dropped_due_date = self.due_date if due_date is None else None
 
-        order_items_to_send, self.dropped_order_items = self.get_order_items_to_send(
-            items=items, translations=translations
-        )
-
-        if not order_items_to_send:
-            raise NothingToTranslateError(f"Order {self.pk} has no pages to translate")
-
-        job_name = job_name or self.suggested_job_name()
-        # Checked here as well as in clean(), because the prefix can grow
-        # between the day an order is named and the day it is sent.
-        if len(job_name) > get_max_job_name_length():
-            raise ValueError(
-                f"Job name '{job_name}' is longer than the {get_max_job_name_length()} characters Smartling allows"
-            )
-        # Checked here as well as in clean(), because a name free when the
-        # order was named can be taken by the time it is sent.
-        if Job.name_is_taken(job_name):
-            raise ValueError(f"A Smartling job is already called '{job_name}'")
+        # Fetched before the lock below, because the first call in a process
+        # asks Smartling for the project over HTTP and saves what it gets back.
+        project = Project.get_current()
 
         with transaction.atomic():
+            try:
+                # Locked first and read from the lock, so that no page can join
+                # the order between the read of its contents and the write that
+                # marks it sent.
+                self.submitted_at = (
+                    Order.objects.select_for_update().values_list("submitted_at", flat=True).get(pk=self.pk)
+                )
+            except Order.DoesNotExist as order_deleted_mid_send:
+                # Translated so that a deleted order still reaches each
+                # caller's own wording for NothingToTranslateError.
+                raise NothingToTranslateError(f"Order {self.pk} no longer exists") from order_deleted_mid_send
+
+            if require_draft and not self.is_draft:
+                raise OrderAlreadySubmitted(self)
+
+            order_items_to_send, self.dropped_order_items = self.get_order_items_to_send(
+                items=items, translations=translations
+            )
+
+            if not order_items_to_send:
+                raise NothingToTranslateError(f"Order {self.pk} has no pages to translate")
+
+            # Named under the lock because suggested_job_name() numbers the
+            # send from self.jobs.count(), which a concurrent send moves.
+            job_name = job_name or self.suggested_job_name()
+            # Checked here as well as in clean(), because the prefix can grow
+            # between the day an order is named and the day it is sent.
+            if len(job_name) > get_max_job_name_length():
+                raise ValueError(
+                    f"Job name '{job_name}' is longer than the {get_max_job_name_length()} characters Smartling allows"
+                )
+            # Checked here as well as in clean(), because a name free when the
+            # order was named can be taken by the time it is sent.
+            if Job.name_is_taken(job_name):
+                raise ValueError(f"A Smartling job is already called '{job_name}'")
+
             job = Job.objects.create(
-                project=Project.get_current(),
+                project=project,
                 order=self,
                 user=user,
                 name=job_name,
@@ -1088,44 +1124,38 @@ class Job(SyncedModel):
                 return
 
         if order is not None and order.pk is not None:
-            # submitted_at is re-read so the is_draft check below sees a send
-            # that happened after the order was chosen. A deleted order raises
-            # DoesNotExist instead.
-            try:
-                order.refresh_from_db(fields=["submitted_at"])
-            except Order.DoesNotExist:
-                logger.info(
-                    "Order %s is gone, sending %s as its own job",
-                    order.pk,
-                    translation_source,
-                )
-                order = None
-
-        if order is not None and not order.is_draft:
-            logger.info(
-                "Order %s has already been submitted, sending %s as its own job",
-                order.pk,
-                translation_source,
-            )
-            order = None
+            # Checked without the lock first, because an order that has closed
+            # sends this page as its own job, and that path calls Smartling to
+            # add locales to a job it finds.
+            order = _reload_open_order(order, translation_source)
 
         if order is not None:
             if order.pk is None:
                 # The form leaves a new order unsaved, because it cannot tell
-                # whether a page will join.
+                # whether a page will join. Nobody else can reach it yet, so
+                # there is nothing to lock.
                 order.save()
-            # If order is passed, then the page joins the order, and
-            # nothing is sent to Smartling until the order itself is.
-            order_item, _ = OrderItem.objects.get_or_create(
-                order=order,
-                translation_source=translation_source,
-                defaults={"added_by": user},
-            )
-            # Added to rather than replaced: the same page can be put in an
-            # order twice, for different locales each time.
-            order_item.translations.add(*translations_list)
-            order.contributors.add(user)
-            return
+
+            # A transaction of this path's own, because select_for_update()
+            # raises outside one on PostgreSQL and this entry point is public.
+            with transaction.atomic():
+                # Read again, this time holding the row until the outermost
+                # transaction commits, so a send starting now cannot read the
+                # order's contents before the item below is written.
+                order = _reload_open_order(order, translation_source, lock_the_row=True)
+
+                if order is not None:
+                    # Nothing is sent to Smartling until the order itself is.
+                    order_item, _ = OrderItem.objects.get_or_create(
+                        order=order,
+                        translation_source=translation_source,
+                        defaults={"added_by": user},
+                    )
+                    # Added to rather than replaced: the same page can be put in
+                    # an order twice, for different locales each time.
+                    order_item.translations.add(*translations_list)
+                    order.contributors.add(user)
+                    return
 
         project = Project.get_current()
         content_hash = compute_content_hash(translation_source.export_po())
@@ -1254,6 +1284,34 @@ class JobFile(models.Model):
 
     def __str__(self):
         return self.file_uri or f"file for source {self.translation_source_id}"
+
+
+def _reload_open_order(
+    order: Order,
+    translation_source: TranslationSource,
+    *,
+    lock_the_row: bool = False,
+) -> Order | None:
+    """
+    Read the order's submitted_at again, and answer with the order itself
+    while it is still taking pages, or None once it has been sent or deleted.
+
+    Which of those two happened is logged, because the caller sends the page
+    as its own job either way. With lock_the_row the order is held until the
+    outermost transaction commits.
+    """
+    orders = Order.objects.select_for_update() if lock_the_row else Order.objects.all()
+    try:
+        order.submitted_at = orders.values_list("submitted_at", flat=True).get(pk=order.pk)
+    except Order.DoesNotExist:
+        logger.info("Order %s is gone, sending %s as its own job", order.pk, translation_source)
+        return None
+
+    if not order.is_draft:
+        logger.info("Order %s has already been submitted, sending %s as its own job", order.pk, translation_source)
+        return None
+
+    return order
 
 
 def _add_locales_to_existing_job(
