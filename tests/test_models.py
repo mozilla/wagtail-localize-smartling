@@ -4,6 +4,8 @@ import pytest
 
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
+from django.db import connection
+from django.db.models.query import QuerySet
 from django.db.utils import DatabaseError, IntegrityError
 from django.urls import reverse
 from django.utils import timezone
@@ -17,10 +19,10 @@ from wagtail_localize_smartling.api.types import JobStatus
 from wagtail_localize_smartling.models import SYNC_ERROR_MAX_LENGTH, Job, JobTranslation, LandedTranslationTask
 from wagtail_localize_smartling.utils import (
     compute_content_hash,
+    get_max_job_name_length,
+    get_max_order_name_length,
+    get_prefixed_job_name,
     get_snippet_admin_url,
-    max_job_name_length,
-    max_order_name_length,
-    prefixed_job_name,
 )
 
 from testapp.factories import (
@@ -30,7 +32,17 @@ from testapp.factories import (
     UserFactory,
 )
 from testapp.settings import job_description_callback
-from tests.factories import JobFactory, OrderFactory, OrderItemFactory, ProjectFactory
+from tests.factories import (
+    JobFactory,
+    OrderFactory,
+    OrderItemFactory,
+    ProjectFactory,
+    add_page_to_order,
+    block_job_mid_push,
+    cancel_at_smartling,
+    submit_order_of_existing_pages,
+    submit_order_of_pages,
+)
 
 
 pytestmark = pytest.mark.django_db
@@ -333,8 +345,8 @@ def test_get_or_create_adds_locales_to_unsynced_job(smartling_project, root_page
     assert Job.objects.count() == 1
     job.refresh_from_db()
     assert job.translations.count() == 2
-    # A job's files are fixed when it is created. A push that resumes relies on
-    # that: it asks Smartling only about the files its batch already declared.
+    # Adding a locale adds no file, so a resumed push still asks Smartling only
+    # about the files its batch declared.
     assert job.files.count() == 1
     assert set(job.translations.all()) == {fr_translation, de_translation}
 
@@ -1067,6 +1079,121 @@ def test_submitting_an_order_with_nothing_left_to_send_is_refused(root_page, loc
     assert order.is_draft is True
 
 
+def test_submitting_a_draft_that_was_sent_in_the_meantime_is_refused(root_page, locales, superuser, smartling_project):
+    """
+    Two editors sending one draft would otherwise be given a numbered name
+    each and send the same pages to Smartling twice.
+    """
+    order = OrderFactory(submitted_at=None, created_by=superuser)
+    source = TranslationSourceFactory(source_instance=root_page)
+    OrderItemFactory(
+        order=order,
+        translation_source=source,
+        added_by=superuser,
+        translations=[Translation.objects.create(source=source, target_locale=target_locales()[0])],
+    )
+    order.submit(user=superuser)
+
+    with pytest.raises(wls_models.OrderAlreadySubmitted) as already_submitted:
+        wls_models.Order.objects.get(pk=order.pk).submit(user=superuser, require_draft=True)
+
+    assert already_submitted.value.order.pk == order.pk
+    assert order.jobs.count() == 1
+
+
+def test_submitting_an_order_that_was_deleted_reports_nothing_to_translate(
+    root_page, locales, superuser, smartling_project
+):
+    """Both send screens word NothingToTranslateError for the editor themselves."""
+    order = OrderFactory(submitted_at=None, created_by=superuser)
+    source = TranslationSourceFactory(source_instance=root_page)
+    OrderItemFactory(
+        order=order,
+        translation_source=source,
+        added_by=superuser,
+        translations=[Translation.objects.create(source=source, target_locale=target_locales()[0])],
+    )
+    wls_models.Order.objects.filter(pk=order.pk).delete()
+
+    with pytest.raises(wls_models.NothingToTranslateError, match="no longer exists"):
+        order.submit(user=superuser)
+
+    assert wls_models.Job.objects.exists() is False
+
+
+def create_order_of_one_page(root_page, user, title: str) -> tuple[wls_models.Order, TranslationSource]:
+    """A draft order holding one page, ordered in every locale the page has."""
+    source, _ = TranslationSource.get_or_create_from_instance(InfoPageFactory(parent=root_page, title=title))
+    order = wls_models.Order.objects.create(name=title, created_by=user)
+    add_page_to_order(order, source, user)
+    return order, source
+
+
+def record_order_lock_and_page_read(mocker) -> list[tuple[str, int]]:
+    """
+    Each step the code takes on the order row, with the transaction depth it
+    was taken at.
+    """
+    steps: list[tuple[str, int]] = []
+    take_lock = QuerySet.select_for_update
+    read_pages = wls_models.Order.get_order_items_to_send
+
+    def record_lock(queryset, *args, **kwargs):
+        if queryset.model is wls_models.Order:
+            steps.append(("locked the order", len(connection.savepoint_ids)))
+        return take_lock(queryset, *args, **kwargs)
+
+    def record_read(order, **kwargs):
+        steps.append(("read the order's pages", len(connection.savepoint_ids)))
+        return read_pages(order, **kwargs)
+
+    # The call is spied on rather than the SQL, because SQLite emits no
+    # FOR UPDATE and would answer nothing on half the test matrix.
+    mocker.patch.object(QuerySet, "select_for_update", autospec=True, side_effect=record_lock)
+    mocker.patch.object(wls_models.Order, "get_order_items_to_send", autospec=True, side_effect=record_read)
+    return steps
+
+
+def test_submitting_an_order_locks_it_before_reading_the_pages_it_will_send(
+    root_page, locales, superuser, smartling_project, mocker
+):
+    """A read of the order's contents means nothing until the row is held."""
+    order, _source = create_order_of_one_page(root_page, superuser, "Firefox release notes")
+    steps = record_order_lock_and_page_read(mocker)
+    depth_inside_submit = len(connection.savepoint_ids) + 1
+
+    order.submit(user=superuser)
+
+    assert steps == [
+        ("locked the order", depth_inside_submit),
+        ("read the order's pages", depth_inside_submit),
+    ]
+
+
+def test_adding_a_page_to_an_order_locks_the_order_in_a_transaction(
+    root_page, locales, superuser, smartling_project, mocker
+):
+    """
+    select_for_update() raises outside a transaction on PostgreSQL, and this
+    entry point is public, so it opens one rather than relying on its caller.
+    """
+    order = wls_models.Order.objects.create(name="Firefox release notes", created_by=superuser)
+    source, _ = TranslationSource.get_or_create_from_instance(InfoPageFactory(parent=root_page, title="Joining page"))
+    steps = record_order_lock_and_page_read(mocker)
+    depth_inside_the_add = len(connection.savepoint_ids) + 1
+
+    wls_models.Job.get_or_create_from_source_and_translation_data(
+        source,
+        [Translation.objects.create(source=source, target_locale=Locale.objects.get(language_code="fr"))],
+        user=superuser,
+        due_date=None,
+        order=order,
+    )
+
+    assert steps == [("locked the order", depth_inside_the_add)]
+    assert order.order_items.count() == 1
+
+
 @pytest.mark.parametrize(
     "due_offset,due_date_survives",
     [(timedelta(days=7), True), (timedelta(days=-1), False)],
@@ -1574,12 +1701,12 @@ def test_an_order_name_is_refused_when_the_prefix_leaves_room_for_nothing(superu
 
 def test_an_order_name_at_length_limit(superuser, smartling_settings):
     smartling_settings.JOB_NAME_PREFIX = "x" * 120
-    order_name_at_limit = OrderFactory(created_by=superuser, submitted_at=None, name="y" * max_order_name_length())
+    order_name_at_limit = OrderFactory(created_by=superuser, submitted_at=None, name="y" * get_max_order_name_length())
     # No error is raised
     order_name_at_limit.full_clean()
 
     order_name_above_limit = OrderFactory(
-        created_by=superuser, submitted_at=None, name="y" * (max_order_name_length() + 1)
+        created_by=superuser, submitted_at=None, name="y" * (get_max_order_name_length() + 1)
     )
     with pytest.raises(ValidationError):
         order_name_above_limit.full_clean()
@@ -1597,7 +1724,7 @@ def test_a_sent_order_survives_a_prefix_that_grew_after_it_was_sent(superuser, s
     order = OrderFactory(created_by=superuser, name="y" * 100)
     smartling_settings.JOB_NAME_PREFIX = "x" * 120
     # The length a draft order could no longer be saved under.
-    assert len(order.name) > max_order_name_length()
+    assert len(order.name) > get_max_order_name_length()
 
     order.full_clean()
 
@@ -1613,21 +1740,21 @@ def test_a_sent_order_is_not_refused_by_the_job_it_created(root_page, superuser,
 
 def test_a_resend_of_the_longest_allowed_order_name_still_fits(root_page, superuser, smartling_settings):
     smartling_settings.JOB_NAME_PREFIX = "x" * 100
-    order = OrderFactory(created_by=superuser, name="y" * max_order_name_length())
+    order = OrderFactory(created_by=superuser, name="y" * get_max_order_name_length())
     JobFactory(source_instance=root_page, order=order)
 
     resend_name = order.suggested_job_name()
 
     assert resend_name.endswith("-2")
-    assert len(resend_name) <= max_job_name_length()
+    assert len(resend_name) <= get_max_job_name_length()
 
 
 def test_the_hundredth_send_is_as_long_as_the_reserved_room_allows(superuser, smartling_settings):
     """The reserve is two digits, so the name the ninety-ninth resend takes is the longest that fits."""
     smartling_settings.JOB_NAME_PREFIX = "x" * 100
-    longest_name = "y" * max_order_name_length()
+    longest_name = "y" * get_max_order_name_length()
 
-    assert len(f"{prefixed_job_name(longest_name)}-99") == max_job_name_length()
+    assert len(f"{get_prefixed_job_name(longest_name)}-99") == get_max_job_name_length()
 
 
 def test_submitting_an_order_named_before_the_prefix_grew_is_refused(
@@ -1734,3 +1861,76 @@ def test_submitting_an_order_whose_name_a_job_took_is_sent_under_a_free_name(
     job = order.submit(user=superuser)
 
     assert job.name == "www.firefox.com WNP 157-2"
+
+
+def test_get_resend_scope_reads_job_resubmit_scope_prefetch(
+    superuser, root_page, smartling_project, django_assert_num_queries
+):
+    """All the db queries Job.get_resend_scope() needs can be prefetched in Job.RESUBMIT_SCOPE_PREFETCH."""
+    order = submit_order_of_pages(root_page, superuser, page_count=2)
+    block_job_mid_push(order.jobs.get())
+    job = Job.objects.prefetch_related(*Job.RESUBMIT_SCOPE_PREFETCH).get(pk=order.jobs.get().pk)
+
+    with django_assert_num_queries(0):
+        scope = job.get_resend_scope()
+
+    assert scope.still_with_translators != []
+    assert scope.to_send_again != []
+
+
+def test_a_later_send_that_took_one_page_leaves_the_other_to_this_send(superuser, root_page, smartling_project):
+    order = submit_order_of_pages(root_page, superuser, page_count=2)
+    job = order.jobs.get()
+    cancel_at_smartling(job)
+    taken_page, stranded_page = (item.translation_source for item in order.order_items.order_by("pk"))
+    order.submit(
+        user=superuser,
+        job_name="Second attempt",
+        items=order.order_items.filter(translation_source=taken_page),
+        translations=Translation.objects.filter(source=taken_page),
+    )
+
+    scope = job.get_resend_scope()
+
+    assert scope.taken_over_by_a_later_send == [taken_page]
+    assert {translation.source_id for translation in scope.to_send_again} == {stranded_page.pk}
+    assert scope.still_with_translators == []
+
+
+def test_a_page_another_order_sent_later_is_left_to_that_order(superuser, root_page, smartling_project):
+    """Nothing stops a page sitting in two orders, and sending it from both has Smartling translate it twice."""
+    order = submit_order_of_pages(root_page, superuser)
+    job = order.jobs.get()
+    cancel_at_smartling(job)
+    page = order.order_items.get().translation_source
+    submit_order_of_existing_pages([page], superuser)
+
+    scope = job.get_resend_scope()
+
+    assert scope.taken_over_by_a_later_send == [page]
+    assert scope.to_send_again == []
+    assert scope.still_with_translators == []
+
+
+def test_a_send_that_belongs_to_no_order_cannot_be_sent_again(superuser, root_page, smartling_project):
+    """A resubmission sends the order, so a job that belongs to none has nothing to send."""
+    order = submit_order_of_pages(root_page, superuser)
+    job = order.jobs.get()
+    cancel_at_smartling(job)
+    assert job.can_be_sent_again
+
+    job.order = None
+    job.save(update_fields=["order"])
+
+    assert not job.can_be_sent_again
+
+
+def test_a_half_pushed_job_leaves_only_the_stranded_page_for_its_replacement(superuser, root_page, smartling_project):
+    order = submit_order_of_pages(root_page, superuser, page_count=2)
+    job = order.jobs.get()
+    uploaded, stranded = block_job_mid_push(job)
+
+    scope = job.get_resend_scope()
+
+    assert scope.still_with_translators == [uploaded.translation_source]
+    assert {translation.source_id for translation in scope.to_send_again} == {stranded.translation_source_id}

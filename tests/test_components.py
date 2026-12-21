@@ -1,9 +1,12 @@
+from datetime import timedelta
+
 import pytest
 
 from bs4 import BeautifulSoup
 from django.contrib.auth.models import Permission
 from django.contrib.contenttypes.models import ContentType
 from django.urls import reverse
+from django.utils import timezone
 from wagtail.models import Locale
 from wagtail_localize.models import TranslationSource
 
@@ -54,7 +57,7 @@ def dashboard_panel(client, user):
     """The orders panel on the dashboard, or None when it is not shown."""
     client.force_login(user)
     content = client.get(reverse("wagtailadmin_home")).content.decode()
-    return BeautifulSoup(content, "html.parser").select_one("#smartling-orders")
+    return BeautifulSoup(content, "html.parser").select_one("#smartling-orders-section")
 
 
 def panel_text(panel) -> str:
@@ -72,7 +75,7 @@ def assert_groups_shown(panel, *headings):
 
 
 def assert_panel_absent(panel):
-    """Nothing needs a person, so the dashboard carries no panel."""
+    """Nothing needs attention, so the dashboard carries no panel."""
     assert panel is None, f"The panel is on the dashboard: {panel_text(panel)}"
 
 
@@ -89,6 +92,17 @@ def user_order_viewer():
     user.user_permissions.add(Permission.objects.get(codename="access_admin"))
     user.user_permissions.add(
         Permission.objects.get(content_type__app_label="wagtail_localize_smartling", codename="view_order")
+    )
+    return user
+
+
+@pytest.fixture()
+def user_order_changer():
+    """Someone who may change an order without holding permission to view one."""
+    user = UserFactory(is_superuser=False)
+    user.user_permissions.add(Permission.objects.get(codename="access_admin"))
+    user.user_permissions.add(
+        Permission.objects.get(content_type__app_label="wagtail_localize_smartling", codename="change_order")
     )
     return user
 
@@ -144,6 +158,29 @@ def test_the_panel_lists_open_orders_with_their_age_and_size(client, root_page, 
     assert "opened" in content.lower()
 
 
+def test_the_panel_is_drawn_as_a_wagtail_dashboard_card(client, superuser):
+    OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
+    client.force_login(superuser)
+
+    soup = BeautifulSoup(client.get(reverse("wagtailadmin_home")).content.decode(), "html.parser")
+    panel = soup.select_one("#smartling-orders-section")
+
+    assert panel is not None, "The panel is not on the dashboard at all"
+    assert "w-panel--dashboard" in panel["class"]
+    assert "smartling-dashboard-panel" in panel["class"]
+    # The dashboard modifier pads the header only, so the panel brings its own stylesheet.
+    assert soup.select_one('link[href*="dashboard-panels.css"]') is not None
+
+
+def test_the_panel_heading_says_the_orders_need_attention(client, superuser):
+    OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
+
+    panel = dashboard_panel(client, superuser)
+
+    assert panel is not None, "The panel is not on the dashboard at all"
+    assert panel.select_one(".w-panel__heading").get_text(strip=True) == "Smartling orders needing attention"
+
+
 def test_the_panel_lists_an_order_whose_submission_failed(client, root_page, superuser):
     order = OrderFactory(created_by=superuser, name="Broken")
     job = JobFactory(source_instance=root_page, order=order)
@@ -157,24 +194,85 @@ def test_the_panel_lists_an_order_whose_submission_failed(client, root_page, sup
 
 def test_the_panel_lists_an_order_whose_upload_stopped_part_way(client, root_page, superuser):
     order = OrderFactory(created_by=superuser, name="Half sent")
-    job = JobFactory(source_instance=root_page, order=order, synced=True)
+    job = JobFactory(source_instance=root_page, order=order, synced=True, files__pushed=False)
     job.record_sync_failure(ValueError("file rejected"), permanent=True, pushing=True)
+    job.last_sync_error_at = timezone.now() - timedelta(days=2)
+    job.save(update_fields=["last_sync_error_at"])
 
     panel = dashboard_panel(client, superuser)
 
     assert_groups_shown(panel, PANEL_NEEDS_SENDING_AGAIN)
     assert "Half sent" in panel_text(panel)
+    # timesince joins the number to its unit with a non-breaking space.
+    assert "last sync failed 2\u00a0days ago" in panel_text(panel)
+
+
+def test_the_panel_calls_a_blocked_send_stuck_when_smartling_has_every_file(client, root_page, superuser):
+    # Blocking stops the pushing, not the polling, so a job that gave up once
+    # its last file had landed can still deliver its translations.
+    order = OrderFactory(created_by=superuser, name="Everything sent")
+    job = JobFactory(source_instance=root_page, order=order, synced=True)
+    job.record_sync_failure(ValueError("could not authorize"), permanent=True, pushing=True)
+    assert job.sync_blocked
+    assert not job.push_is_incomplete
+
+    panel = dashboard_panel(client, superuser)
+
+    assert_groups_shown(panel, PANEL_STUCK_STILL_RETRYING)
+    assert "Everything sent" in panel_text(panel)
 
 
 def test_the_panel_lists_an_order_whose_send_is_stuck(client, root_page, superuser):
     order = OrderFactory(created_by=superuser, name="Stalled")
     job = JobFactory(source_instance=root_page, order=order, synced=True)
+    job.last_synced_at = timezone.now() - timedelta(days=3)
+    job.save(update_fields=["last_synced_at"])
+    # Retried every sweep, so the last failure is always recent and says
+    # nothing about how long the order has been going nowhere.
     job.record_sync_failure(TimeoutError("batch has not moved"), permanent=False, pushing=False)
 
     panel = dashboard_panel(client, superuser)
 
     assert_groups_shown(panel, PANEL_STUCK_STILL_RETRYING)
     assert "Stalled" in panel_text(panel)
+    # timesince joins the number to its unit with a non-breaking space.
+    assert "no progress for 3\u00a0days" in panel_text(panel)
+
+
+def test_a_stuck_order_that_never_synced_is_timed_from_when_its_job_was_made(client, root_page, superuser):
+    order = OrderFactory(created_by=superuser, name="Never reached Smartling")
+    job = JobFactory(source_instance=root_page, order=order, unsynced=True)
+    job.record_sync_failure(ConnectionError("Smartling unreachable"), permanent=False, pushing=True)
+    job.created_at = timezone.now() - timedelta(days=5)
+    job.save(update_fields=["created_at"])
+    assert job.last_synced_at is None
+
+    panel = dashboard_panel(client, superuser)
+
+    assert_groups_shown(panel, PANEL_STUCK_STILL_RETRYING)
+    assert "no progress for 5\u00a0days" in panel_text(panel)
+
+
+def test_the_panel_leaves_out_an_order_whose_failed_send_was_sent_again(client, root_page, superuser):
+    resent_order = OrderFactory(created_by=superuser, name="Resent")
+    failed_job = JobFactory(source_instance=root_page, order=resent_order, synced=True, files__pushed=False)
+    failed_job.record_sync_failure(ValueError("duplicate name"), permanent=True, pushing=True)
+    # Resubmitting sends the order again, which means that this order should not
+    # show up on the dashboard panel.
+    JobFactory(source_instance=root_page, order=resent_order, synced=True)
+
+    # A failing order that was not resent does show up on the dashboard.
+    still_failing_order = OrderFactory(created_by=superuser, name="Still failing")
+    still_failing_job = JobFactory(
+        source_instance=root_page, order=still_failing_order, synced=True, files__pushed=False
+    )
+    still_failing_job.record_sync_failure(ValueError("file rejected"), permanent=True, pushing=True)
+
+    panel = dashboard_panel(client, superuser)
+
+    assert_groups_shown(panel, PANEL_NEEDS_SENDING_AGAIN)
+    assert "Still failing" in panel_text(panel)
+    assert "Resent" not in panel_text(panel)
 
 
 def test_the_panel_is_absent_when_there_is_nothing_to_do(client, root_page, superuser):
@@ -186,11 +284,28 @@ def test_the_panel_is_absent_when_there_is_nothing_to_do(client, root_page, supe
     assert_panel_absent(dashboard_panel(client, superuser))
 
 
-def test_the_panel_is_hidden_from_a_user_without_view_order(client, root_page, regular_user, superuser):
+def test_the_panel_is_hidden_from_a_user_with_no_order_permission(client, root_page, regular_user, superuser):
     order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
     _add_page_to_order(order, root_page, superuser)
+    assert not regular_user.has_perm("wagtail_localize_smartling.view_order")
+    assert not regular_user.has_perm("wagtail_localize_smartling.change_order")
 
     assert_panel_absent(dashboard_panel(client, regular_user))
+
+
+def test_the_panel_is_shown_to_a_user_who_may_only_change_orders(client, root_page, user_order_changer, superuser):
+    order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
+    _add_page_to_order(order, root_page, superuser)
+    assert user_order_changer.has_perm("wagtail_localize_smartling.change_order")
+    assert not user_order_changer.has_perm("wagtail_localize_smartling.view_order")
+
+    panel = dashboard_panel(client, user_order_changer)
+
+    assert_groups_shown(panel, PANEL_OPEN_ORDERS)
+    assert "WNP 157" in panel_text(panel)
+    assert first_order_link(client, user_order_changer) == reverse(
+        "wagtail_localize_smartling_jobs:edit", args=(order.pk,)
+    )
 
 
 def test_an_open_order_links_to_its_edit_screen_for_someone_who_can_change_it(client, root_page, superuser):

@@ -319,25 +319,32 @@ goes to Smartling and when:
   each order holds.
 - `wagtail_localize_smartling.change_order` — edit an order and send it to
   Smartling. An order that has already been sent can no longer be changed.
+  Holding it also shows everything `view_order` shows.
 - `wagtail_localize_smartling.delete_order` — discard an order that has not
   been sent.
 
-Django also creates `wagtail_localize_smartling.add_order`, but granting it
-does nothing: an order is opened by the first page that joins it, from that
-page's own submit-for-translation form.
+Either `view_order` or `change_order` lets someone see the open orders: on the
+dashboard panel, and in the submit-for-translation form's "Add to an open
+order…" option. Without one, that form offers only "Send now as its own job"
+and "Start a new order…".
+
+Django also creates `wagtail_localize_smartling.add_order`. Granting it does
+nothing. An order is opened from the submit-for-translation form of the first
+page that joins it.
 
 ## Usage
 
 ### Submitting new content for translation
 
-Wagtail's "Translate" buttons lead to wagtail-localize's submit form, where
-this library asks how the content should reach Smartling:
+wagtail-localize's Translate buttons lead to its submit form, where this
+plugin asks how the content should reach Smartling:
 
 - **Send now as its own job** — it goes to Smartling immediately, in a job of
   its own. This is the default.
 - **Start a new order…** — it is held in a new order, under a name you give.
   Nothing reaches Smartling until someone sends the order.
 - **Add to an open order…** — it joins an order someone has already opened.
+  This option needs `view_order` or `change_order`.
 
 An order holds pages until they are sent together, which keeps related content
 in one job and lets someone review the batch first. A page submitted together
@@ -348,8 +355,8 @@ Orders are listed under "Smartling orders" in the admin menu. Open one to see
 what it holds, set its due date and notes, and send it.
 
 ### Wagtail dashboard
-The Wagtail dashboard now also shows a panel for anyone with `view_order`.
-It lists:
+The Wagtail dashboard now also shows a panel for anyone holding `view_order`
+or `change_order`. It lists:
 
 - **Open orders** — not sent yet. They link to the order's edit screen, or to
   its read-only screen for someone without `change_order`.
@@ -437,9 +444,12 @@ those checks runs the lock's query.
 
 ### Submitting for translation
 
-This library subclasses and serves wagtail-localize's submit-for-translation
-views for pages and snippets, under wagtail-localize's own URL names, so that
-the confirmation messages are more accurate to what this library does.
+This plugin subclasses wagtail-localize's submit-for-translation views for
+pages and snippets. It registers the subclasses at the same admin paths and
+ahead of wagtail-localize, so the Translate buttons reach them. The subclasses
+change the confirmation message. Content that joined an order has not reached
+Smartling yet.
+
 If your project redefines those wagtail-localize views, subclass
 `SmartlingSubmitTranslationMixin` from `wagtail_localize_smartling.views` to
 combine the two.

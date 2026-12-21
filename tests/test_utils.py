@@ -94,34 +94,34 @@ def test_get_snippet_admin_url():
     ],
 )
 @pytest.mark.django_db
-def test_prefixed_job_name(prefix, expected, smartling_settings):
+def test_get_prefixed_job_name(prefix, expected, smartling_settings):
     smartling_settings.JOB_NAME_PREFIX = prefix
 
-    assert utils.prefixed_job_name("WNP 157") == expected
+    assert utils.get_prefixed_job_name("WNP 157") == expected
 
 
 @pytest.mark.django_db
-def test_max_order_name_length_reserves_the_prefix_and_a_resend_suffix(smartling_settings):
+def test_get_max_order_name_length_reserves_the_prefix_and_a_resend_suffix(smartling_settings):
     smartling_settings.JOB_NAME_PREFIX = "job name prefix"
 
     # 170 - len("job name prefix") - len("-99")
-    assert utils.max_order_name_length() == 151
+    assert utils.get_max_order_name_length() == 151
 
 
 @pytest.mark.django_db
-def test_max_order_name_length_without_a_prefix_reserves_only_the_resend_suffix(smartling_settings):
+def test_get_max_order_name_length_without_a_prefix_reserves_only_the_resend_suffix(smartling_settings):
     smartling_settings.JOB_NAME_PREFIX = None
 
     # 170 - len("-99")
-    assert utils.max_order_name_length() == 167
+    assert utils.get_max_order_name_length() == 167
 
 
 @pytest.mark.django_db
-def test_max_order_name_length_is_not_positive_when_the_prefix_fills_the_job_name(smartling_settings):
+def test_get_max_order_name_length_is_not_positive_when_the_prefix_fills_the_job_name(smartling_settings):
     smartling_settings.JOB_NAME_PREFIX = "x" * 170
 
     # 170 - len("x" * 170") - len("-99")
-    assert utils.max_order_name_length() <= 0
+    assert utils.get_max_order_name_length() <= 0
 
 
 @pytest.mark.django_db

@@ -1,5 +1,3 @@
-import html
-
 import pytest
 
 from bs4 import BeautifulSoup
@@ -14,6 +12,7 @@ from wagtail_localize_smartling import models as wls_models
 
 from testapp.factories import InfoPageFactory
 from tests.factories import OrderFactory
+from tests.views.helpers import reported_messages
 
 
 pytestmark = pytest.mark.django_db
@@ -32,16 +31,6 @@ def text_of(content: str, selector: str) -> str:
     element = BeautifulSoup(content, "html.parser").select_one(selector)
     assert element is not None, f"No {selector} on the page"
     return " ".join(element.get_text().split())
-
-
-def reported_messages(response) -> str:
-    """
-    The messages as the screen reads them.
-
-    Wagtail renders each one through a template, so what is stored is escaped
-    HTML padded with newlines: an apostrophe in the copy arrives as &#x27;.
-    """
-    return " ".join(" ".join(html.unescape(str(message)).split()) for message in response.context["messages"])
 
 
 def ordered_translations(source):
@@ -289,18 +278,17 @@ def test_saving_a_draft_does_not_send_it(client, superuser, root_page):
 def test_renaming_a_draft_to_a_name_another_open_order_holds_is_refused(client, superuser, root_page):
     page = InfoPageFactory(parent=root_page, title="Firefox release notes")
     draft_order = draft_order_with_one_page(page, superuser)
-    stored_name = draft_order.name
-    OrderFactory(submitted_at=None, created_by=superuser, name="WNP 158")
+    name_before_the_rename = draft_order.name
+    other_open_order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 158")
     client.force_login(superuser)
-    posted_new_name = "WNP 158"
-    assert stored_name != posted_new_name
+    assert name_before_the_rename != other_open_order.name
 
-    response = client.post(edit_url(draft_order), {"name": posted_new_name, "notes": "", "due_date": ""})
+    response = client.post(edit_url(draft_order), {"name": other_open_order.name, "notes": "", "due_date": ""})
     draft_order.refresh_from_db()
 
     assert response.status_code == 200
-    assert "Another open order is already called" in str(response.context["form"].errors["name"])
-    assert draft_order.name == stored_name
+    assert "Another open order is already called" in response.context["form"].errors["name"][0]
+    assert draft_order.name == name_before_the_rename
 
 
 def test_submitting_creates_one_job_and_closes_the_order(client, superuser, root_page, smartling_project):
@@ -449,6 +437,29 @@ def test_a_job_name_problem_is_reported_as_a_failed_send(client, superuser, root
     assert order.is_draft
     assert reported_messages(response).strip() == (
         f"'{order.name}' could not be sent to Smartling. Your changes were saved; try again."
+    )
+
+
+def test_a_send_that_lost_race_says_order_was_already_sent(client, superuser, root_page, mocker):
+    """
+    An order sent between this screen loading and this click is not an outage,
+    so the editor is told what happened rather than asked to try again.
+    """
+    order = draft_order_with_one_page(InfoPageFactory(parent=root_page), superuser)
+    submit = mocker.patch.object(wls_models.Order, "submit", side_effect=wls_models.OrderAlreadySubmitted(order))
+    client.force_login(superuser)
+
+    response = client.post(
+        edit_url(order),
+        {"name": order.name, "notes": "", "due_date": "", "action-submit-order": "1"},
+    )
+
+    # Without require_draft, submit() sends the order a second time instead of
+    # raising, and the editor is never told.
+    assert submit.call_args.kwargs["require_draft"] is True
+    assert response.url == inspect_url(order)
+    assert f"'{order}' was sent to Smartling and can no longer be edited" in reported_messages(
+        client.get(inspect_url(order))
     )
 
 

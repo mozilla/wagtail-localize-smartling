@@ -7,8 +7,8 @@ from wagtail.admin.staticfiles import versioned_static
 
 from . import admin_urls
 from .components import LandedTranslationsPanel, OpenOrdersPanel
-from .models import Job
-from .permissions import job_permission_policy
+from .models import Job, Order
+from .permissions import job_permission_policy, order_permission_policy, user_may_see_orders
 from .settings import settings as smartling_settings
 from .views import (
     SmartlingResubmitJobView,
@@ -29,6 +29,7 @@ else:
     # Registering here stops Wagtail 8.0+ from auto-registering the viewset's
     # permission_policy, which it does with a RemovedInWagtail90Warning.
     register_permission_policy(Job, job_permission_policy, exact_class=True)
+    register_permission_policy(Order, order_permission_policy, exact_class=True)
 
 
 @hooks.register("register_admin_urls")  # pyright: ignore[reportOptionalCall]
@@ -43,9 +44,9 @@ def register_admin_urls():
     ]
 
 
-# Registered ahead of every other app's URLs so that these paths, which
-# wagtail-localize also claims, resolve to the views below. Reversing
-# wagtail-localize's own URL names still works and still points here.
+# order=-1 registers these paths before wagtail-localize's identical ones, so
+# requests to them resolve to the views below. The URL names differ, and
+# wagtail_localize:submit_page_translation still reverses to the same path.
 @hooks.register("register_admin_urls", order=-1)  # pyright: ignore[reportOptionalCall]
 def register_submit_translation_urls():
     return [
@@ -85,8 +86,7 @@ def add_landed_translations_panel(request, panels):
 
 @hooks.register("construct_homepage_panels")  # pyright: ignore[reportOptionalCall]
 def add_open_orders_panel(request, panels):
-    # Show only to users with the view_order permission.
-    if request.user.has_perm("wagtail_localize_smartling.view_order"):
+    if user_may_see_orders(request.user):
         panels.append(OpenOrdersPanel(user=request.user, max_to_show=smartling_settings.MAX_ORDERS_ON_DASHBOARD))
 
 

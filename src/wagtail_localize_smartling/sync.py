@@ -1,8 +1,9 @@
+import enum
 import hashlib
 import logging
 
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, NamedTuple, assert_never
 
 import polib
 
@@ -73,11 +74,11 @@ class FileURIMismatch(SyncJobException):
 
 
 class BatchStalled(SyncJobException):
-    """A job's batch has gone quiet without finishing, so the files in it are stuck."""
+    """A job's batch stopped changing so long ago that the files waiting in it will never be delivered."""
 
 
 class BatchFileUnusable(SyncJobException):
-    """The batch a job has opened can no longer carry a file the job still owes Smartling."""
+    """Smartling marked a file FAILED inside the job's batch, so the batch will never deliver it."""
 
 
 # How long a claim on a Job is honoured before another worker may take it over.
@@ -89,25 +90,68 @@ SYNC_LEASE_SECONDS = 60 * 30
 RETRYABLE_CLIENT_ERROR_STATUSES = frozenset({401, 403, 408, 409, 429})
 
 
-# How long a batch may go unchanged before the files waiting in it are treated
-# as stuck. Smartling executes a batch as soon as its last file is uploaded or
-# cancelled, so one that has not moved in hours is not merely busy; it's stuck.
+# How long a batch may go unchanged before the job gives up on it. Smartling
+# executes a batch as soon as its last file is uploaded or cancelled, so a
+# batch that has not moved in hours has stopped rather than fallen behind.
 BATCH_STALL_LIMIT_SECONDS = 60 * 60 * 6
 
 
 # Batch states, from the Job Batches V2 API.
 # https://api-reference.smartling.com/#tag/Job-Batches-V2/operation/getJobBatchStatusV2
 # DRAFT and ADDING_FILES both accept files, so neither needs a branch of its own.
-BATCH_EXECUTING = "EXECUTING"
-BATCH_COMPLETED = "COMPLETED"
+BATCH_STATUS_EXECUTING = "EXECUTING"
+BATCH_STATUS_COMPLETED = "COMPLETED"
 
-# Per-file states within a batch. A file in one of these reached Smartling,
-# whether or not our record of its upload survived.
+# Per-file states within a batch. Smartling calls these batch items.
+# A file whose item is in one of the states in the frozenset below reached
+# Smartling, whether or not our record of its upload survived.
 BATCH_ITEM_STATUSES_THAT_LANDED = frozenset({"UPLOADED", "PROCESSING", "COMPLETED"})
-BATCH_ITEM_FAILED = "FAILED"
-# Cancelling all non-completed files allows a batch to complete, so we have
-# logic for the batch item cancelled state.
-BATCH_ITEM_CANCELED = "CANCELED"
+BATCH_ITEM_STATUS_FAILED = "FAILED"
+# A file cancelled in Smartling lets the batch finish without it, and the job
+# still owes Smartling that file.
+BATCH_ITEM_STATUS_CANCELED = "CANCELED"
+
+# How much of one rejection's text reaches the blocked job's error. A job holds
+# a file per target locale, so a source that every locale rejects would
+# otherwise fill the error with the first few files and truncate the rest away.
+BATCH_ITEM_ERROR_MAX_LENGTH = 150
+
+
+class FileAction(enum.Enum):
+    """What a resumed push does about one file, having read the batch's record of it."""
+
+    RECORD_IT_AS_SENT = enum.auto()
+    SEND_IT_IN_A_BATCH = enum.auto()
+    REPORT_IT_UNUSABLE = enum.auto()
+    WAIT_FOR_A_LATER_BATCH = enum.auto()
+    WAIT_FOR_THIS_BATCH = enum.auto()
+
+
+class LandedFile(NamedTuple):
+    """A file the batch already has, under the URI Smartling knows it by."""
+
+    job_file: "JobFile"
+    file_uri: str
+
+
+class UnusableFile(NamedTuple):
+    """A file the batch rejected, with whatever Smartling said about it."""
+
+    file_uri: str
+    errors: Any
+
+
+class PendingFilesByNextAction(NamedTuple):
+    """
+    The files a job still owes Smartling, grouped by what the push does about each.
+
+    A file the push can only wait for is in no group: the next sweep asks the
+    batch about it again.
+    """
+
+    to_record: list[LandedFile]
+    to_send: list["JobFile"]
+    to_report_unusable: list[UnusableFile]
 
 
 def is_failure_permanent(exc: Exception) -> bool:
@@ -121,6 +165,11 @@ def is_failure_permanent(exc: Exception) -> bool:
     # Smartling could not read the file, and will not read it any better next
     # time.
     if isinstance(exc, BatchFileUnusable):
+        return True
+
+    # The batch has been silent for so long that the sweep after this one would
+    # find it no further along.
+    if isinstance(exc, BatchStalled):
         return True
 
     status_code = getattr(exc, "status_code", None)
@@ -163,11 +212,7 @@ def sync_job(job_id: int) -> None:
         # nothing to poll and nothing worth pushing until the block is cleared.
     except Exception as e:
         permanent = is_failure_permanent(e)
-        # A batch that has gone quiet can still finish on its own. Blocking the
-        # job would mean that the files can not be retried, so we record the
-        # failure without blocking the job.
-        blocks_the_job = pushing and not isinstance(e, BatchStalled)
-        job.record_sync_failure(e, permanent=permanent, pushing=blocks_the_job)
+        job.record_sync_failure(e, permanent=permanent, pushing=pushing)
 
         # Retrying has stopped if the job was not previously blocked, and has
         # now become blocked. Knowing when a job stops retrying allows us to
@@ -319,10 +364,10 @@ def _initial_sync(job: "Job") -> None:
     # is three queries per file of an order without the select_related.
     pending_files = list(job.files.filter(file_uri="").select_related("translation_source", "job__project"))
     if pending_files:
-        _upload_pending_files(job, pending_files)
+        _send_pending_files_in_batch(job, pending_files)
         if job.files.filter(file_uri="").exists():
-            # Context is uploaded a file at a time and describes the whole job,
-            # so it waits for the sweep that finishes sending the files.
+            # A context is matched against the strings Smartling already has,
+            # so one sent for a file still to be uploaded would match nothing.
             return
 
     # Add context to the job (if settings.VISUAL_CONTEXT_CALLBACK is defined)
@@ -334,15 +379,14 @@ def _initial_sync(job: "Job") -> None:
         logger.exception("Could not add visual context to job %s", job)
 
 
-def _upload_pending_files(job: "Job", pending_files: list["JobFile"]) -> None:
+def _send_pending_files_in_batch(job: "Job", pending_files: list["JobFile"]) -> None:
     """
     Send the files the job still owes Smartling, in a batch.
 
-    Files go in a batch so that associating them with their job cannot race;
-    even a single PO file goes in one. Smartling does not promise to process
-    two batches of the same job in parallel and refuses a file URI a batch
-    already holds, so a push that stopped part-way resumes the batch it opened,
-    instead of opening another. Only the files that are still missing are sent.
+    A batch keeps the association between a file and its job from racing, so
+    even a single PO file goes in one. Smartling refuses a file URI a batch
+    already holds, and gives no promise about two batches of one job running at
+    once, so a push that stopped part-way resumes the batch it opened.
     """
     if job.batch_uid:
         try:
@@ -351,85 +395,145 @@ def _upload_pending_files(job: "Job", pending_files: list["JobFile"]) -> None:
             logger.info("Batch %s of job %s is gone from Smartling", job.batch_uid, job)
             _record_batch_uid(job, "")
         else:
-            # Reconciled whatever the batch is doing: a file it already has is
-            # one we must record rather than wait for, even while it executes.
-            pending_files = _reconcile_pending_files_with_batch(job, batch, pending_files)
+            # An executing batch still has landed files, so the recording below
+            # runs before the status check further down.
+            grouped_files = _group_pending_files_by_next_action(job, batch, pending_files)
+            for landed_file in grouped_files.to_record:
+                _record_file_uri(job, landed_file.job_file, landed_file.file_uri)
+            if grouped_files.to_report_unusable:
+                # Raised only once every landed file is recorded, because the
+                # job blocks here and is never pushed again.
+                rejected = ", ".join(
+                    _describe_unusable_file(unusable_file) for unusable_file in grouped_files.to_report_unusable
+                )
+                raise BatchFileUnusable(f"Smartling could not accept {rejected} in batch {job.batch_uid}")
+            pending_files = grouped_files.to_send
 
-            # An executing batch takes no more files, and a parallel batch
-            # would not be processed reliably, so anything left waits for it.
-            if batch["status"] == BATCH_EXECUTING or not pending_files:
+            # An executing batch takes no more files, so anything left waits
+            # for it to finish.
+            if batch["status"] == BATCH_STATUS_EXECUTING or not pending_files:
                 if job.files.filter(file_uri="").exists():
-                    logger.info("Batch %s of job %s still holds files of this job", job.batch_uid, job)
-                    _check_the_batch_is_still_moving(job, batch)
+                    logger.info("Job %s is still waiting on files in batch %s", job, job.batch_uid)
+                    _check_batch_is_still_moving(job, batch)
                 return
-            if batch["status"] != BATCH_COMPLETED:
+            if batch["status"] != BATCH_STATUS_COMPLETED:
                 _upload_files_to_batch(job, pending_files, batch_uid=job.batch_uid)
                 return
-            # If we have reached this point, the batch is completed, so it
-            # takes no more files. We reset the batch uid, so another batch
-            # can send the files that are left.
+            # A completed batch takes no more files, so clearing the uid sends
+            # what is left into a new one.
             _record_batch_uid(job, "")
 
     batch_uid = client.create_batch_for_job(job=job, job_files=pending_files)
-    # Recorded before the first upload. If we do not store a batch uid, the
-    # batch can not be finished, and it holds file URIs that no other batch
+    # Recorded before the first upload: a worker killed mid-push would
+    # otherwise leave an unfinished batch holding file URIs that no later batch
     # of this job can take.
     _record_batch_uid(job, batch_uid)
     _upload_files_to_batch(job, pending_files, batch_uid=batch_uid)
 
 
-def _reconcile_pending_files_with_batch(
-    job: "Job", batch: GetBatchStatusResponseData, pending_files: list["JobFile"]
-) -> list["JobFile"]:
+def _describe_unusable_file(unusable_file: UnusableFile) -> str:
     """
-    Record the files the batch already has, and return those still to be sent.
+    Name a rejected file and what Smartling said about it, for an error an editor reads.
 
-    A file the batch is still reading is left out of both: the next sweep picks
-    it up. Raise BatchFileUnusable for one the batch has and cannot deliver.
+    Smartling gives the errors no fixed shape, so one this code does not
+    recognise is rendered with str() rather than dropped. Each error is capped,
+    so one really long message cannot take up all of last_sync_error.
     """
-    status_by_file_uri = {item["fileUri"]: item["status"] for item in batch["files"]}
-    files_to_send = []
+    errors = unusable_file.errors
+    described_errors = []
+    for error in errors if isinstance(errors, list) else [errors]:
+        detail = (error.get("message") or error.get("key") or error) if isinstance(error, dict) else error
+        if not detail:
+            continue
+        described_error = str(detail)
+        if len(described_error) > BATCH_ITEM_ERROR_MAX_LENGTH:
+            described_error = described_error[: BATCH_ITEM_ERROR_MAX_LENGTH - 1] + "\u2026"
+        described_errors.append(described_error)
+    if not described_errors:
+        return unusable_file.file_uri
+    return f"{unusable_file.file_uri} ({'; '.join(described_errors)})"
+
+
+def _group_pending_files_by_next_action(
+    job: "Job", batch: GetBatchStatusResponseData, pending_files: list["JobFile"]
+) -> PendingFilesByNextAction:
+    """
+    Ask what the batch says about each file the job still owes Smartling.
+
+    Records no file URI and raises nothing, so the caller decides the order in
+    which a group is acted on.
+    """
+    batch_item_by_file_uri = {item["fileUri"]: item for item in batch["files"]}
+    to_record = []
+    to_send = []
+    to_report_unusable = []
 
     for job_file in pending_files:
         file_uri = client.get_file_uri_for_job_file(job_file=job_file)
-        status = status_by_file_uri.get(file_uri)
+        batch_item = batch_item_by_file_uri.get(file_uri)
+        batch_item_status = batch_item["status"] if batch_item else None
+        action = _get_next_action_for_file(batch_status=batch["status"], batch_item_status=batch_item_status)
 
-        if status in BATCH_ITEM_STATUSES_THAT_LANDED:
-            # It reached Smartling and our record of that was lost.
-            _record_file_uri(job, job_file, file_uri)
-        elif batch["status"] == BATCH_COMPLETED:
-            # Nothing a finished batch holds will progress any further, so
-            # whatever it did not deliver needs a batch of its own.
-            files_to_send.append(job_file)
-        elif status is None:
-            # Declared when the batch was created, but never sent.
-            files_to_send.append(job_file)
-        elif status == BATCH_ITEM_FAILED:
-            # Smartling has the bytes, cannot read them, and will not take them
-            # again. Sending the same file to a new batch would only hide that.
-            raise BatchFileUnusable(f"Smartling could not accept {file_uri} in batch {job.batch_uid}")
-        elif status == BATCH_ITEM_CANCELED:
-            # The batch can now finish, and the file goes into the batch once
-            # it has.
+        if action is FileAction.RECORD_IT_AS_SENT:
+            to_record.append(LandedFile(job_file=job_file, file_uri=file_uri))
+        elif action is FileAction.SEND_IT_IN_A_BATCH:
+            to_send.append(job_file)
+        elif action is FileAction.REPORT_IT_UNUSABLE:
+            errors = batch_item["errors"] if batch_item else ""
+            to_report_unusable.append(UnusableFile(file_uri=file_uri, errors=errors))
+        elif action is FileAction.WAIT_FOR_A_LATER_BATCH:
             logger.info("Batch %s of job %s was told not to expect %s", job.batch_uid, job, file_uri)
+        elif action is FileAction.WAIT_FOR_THIS_BATCH:
+            logger.info("Batch %s of job %s is still handling %s (%s)", job.batch_uid, job, file_uri, batch_item_status)
         else:
-            # Still in flight, under a name this version may not know: either
-            # way the batch has the bytes and would refuse them a second time.
-            logger.info("Batch %s of job %s is still handling %s (%s)", job.batch_uid, job, file_uri, status)
+            assert_never(action)
 
-    return files_to_send
+    return PendingFilesByNextAction(to_record=to_record, to_send=to_send, to_report_unusable=to_report_unusable)
 
 
-def _check_the_batch_is_still_moving(job: "Job", batch: GetBatchStatusResponseData) -> None:
+def _get_next_action_for_file(*, batch_status: str, batch_item_status: str | None) -> FileAction:
+    """
+    Return what a resumed push should do about one file, given what the batch says.
+
+    A batch_item_status of None means the batch has no record of the file at all.
+    """
+    if batch_item_status in BATCH_ITEM_STATUSES_THAT_LANDED:
+        # The file reached Smartling and our record of the upload was lost.
+        return FileAction.RECORD_IT_AS_SENT
+    if batch_item_status == BATCH_ITEM_STATUS_FAILED:
+        # Smartling has the bytes, cannot read them, and will not take them
+        # again. This check happens before checking the batch's status, to avoid
+        # sending an unreadable file again.
+        return FileAction.REPORT_IT_UNUSABLE
+    if batch_status == BATCH_STATUS_COMPLETED:
+        # Nothing a finished batch holds will progress any further, so a file it
+        # neither delivered nor rejected needs a batch of its own.
+        return FileAction.SEND_IT_IN_A_BATCH
+    if batch_item_status is None:
+        # Declared when the batch was created, but never sent.
+        return FileAction.SEND_IT_IN_A_BATCH
+    if batch_item_status == BATCH_ITEM_STATUS_CANCELED:
+        # A cancelled file lets the batch finish, and a later sweep sends the
+        # file in a new batch.
+        return FileAction.WAIT_FOR_A_LATER_BATCH
+    # UPLOADING, or a status this code does not list: the batch is already
+    # handling the file and would refuse it a second time.
+    return FileAction.WAIT_FOR_THIS_BATCH
+
+
+def _check_batch_is_still_moving(job: "Job", batch: GetBatchStatusResponseData) -> None:
     """Raise unless the batch has changed recently enough to be worth waiting for."""
     updated_date = batch["updatedDate"]
     if updated_date is None:
-        # Nothing to measure the wait against, so it is unbounded after all.
+        # Without updatedDate there is no telling a stalled batch from a busy
+        # one, so the job keeps waiting.
         logger.warning("Batch %s of job %s did not say when it last changed", job.batch_uid, job)
         return
 
     if timezone.now() - updated_date > timedelta(seconds=BATCH_STALL_LIMIT_SECONDS):
-        raise BatchStalled(f"Batch {job.batch_uid} last changed at {updated_date.isoformat()} and still holds files")
+        raise BatchStalled(
+            f"Batch {job.batch_uid} still holds files and has not changed since {updated_date.isoformat()}"
+        )
 
 
 def _upload_files_to_batch(job: "Job", job_files: list["JobFile"], *, batch_uid: str) -> None:
@@ -445,11 +549,11 @@ def _record_batch_uid(job: "Job", batch_uid: str) -> None:
 
 def _record_file_uri(job: "Job", job_file: "JobFile", file_uri: str) -> None:
     """
-    Mark the file as Smartling's, on the file and on the job together.
+    Record the file's URI on the job file, and on the job if it has none yet,
+    in one transaction.
 
-    The file's copy is what marks it uploaded. The job's copy is the deprecated
-    single-file field, which takes the URI of the first file to land and goes
-    when the field does.
+    The job file's copy is what marks it uploaded. The job's copy is a
+    single-file field that keeps the URI of the first file to land.
     """
     with transaction.atomic():
         job_file.file_uri = file_uri

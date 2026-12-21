@@ -22,11 +22,18 @@ from wagtail.admin.ui.tables import Column, DateColumn, TitleColumn, UserColumn
 from wagtail.admin.views import generic
 from wagtail.admin.viewsets.model import ModelViewSet
 from wagtail.admin.widgets import BooleanRadioSelect
-from wagtail.permission_policies import ModelPermissionPolicy
 
-from .models import ORDER_STATES_NEEDING_ATTENTION, NothingToTranslateError, Order, OrderItem, OrderState
+from .models import (
+    ORDER_STATES_NEEDING_ATTENTION,
+    NothingToTranslateError,
+    Order,
+    OrderAlreadySubmitted,
+    OrderItem,
+    OrderState,
+)
 from .page_locale_table import build_coverage_table
 from .panels import OrderPagesPanel
+from .permissions import order_permission_policy
 from .send_history import build_send_history
 from .utils import subtree_pages_arrive_later
 
@@ -51,8 +58,10 @@ class OrderReportFilterSet(WagtailFilterSet):
     )
     state = django_filters.ChoiceFilter(
         label=_("Status"),
+        # Order.state is a property, so there is no column to match against.
+        # get_base_queryset() annotates the state this filter reads.
+        field_name="annotated_state",
         choices=OrderState.choices,
-        method="filter_state",
         widget=forms.RadioSelect,
         empty_label=_("All"),
     )
@@ -71,28 +80,6 @@ class OrderReportFilterSet(WagtailFilterSet):
             return queryset.filter(annotated_state__in=ORDER_STATES_NEEDING_ATTENTION)
 
         return queryset.exclude(annotated_state__in=ORDER_STATES_NEEDING_ATTENTION)
-
-    def filter_state(self, queryset, name, value):
-        return queryset.filter(annotated_state=value)
-
-
-class OrderPermissionPolicy(ModelPermissionPolicy):
-    def user_has_permission(self, user, action):
-        # An order is opened by adding a page to it from that page's own submit
-        # form. The UI here does not offer a way to add an Order, since the user
-        # is not given the ability to add pages to it.
-        if action == "add":
-            return False
-
-        return super().user_has_permission(user, action)
-
-    def user_has_permission_for_instance(self, user, action, instance):
-        # A sent order is the record of what went to Smartling, so there is
-        # nothing left to edit and nothing to remove.
-        if action in {"change", "delete"} and not instance.is_draft:
-            return False
-
-        return super().user_has_permission_for_instance(user, action, instance)
 
 
 class OrderIndexView(generic.IndexView):
@@ -152,14 +139,6 @@ class OrderIndexView(generic.IndexView):
         )
 
 
-class OrderAlreadySubmitted(Exception):
-    """Raised when the edit screen is asked for an order that has been sent."""
-
-    def __init__(self, order: Order):
-        super().__init__(f"Order {order.pk} has been submitted")
-        self.order = order
-
-
 class OrderEditView(generic.EditView):
     """The draft screen: an order that is still being assembled."""
 
@@ -204,7 +183,11 @@ class OrderEditView(generic.EditView):
         # thrown away.
         self.object = form.save()
         try:
-            self.object.submit(user=self.request.user)
+            self.object.submit(user=self.request.user, require_draft=True)
+        except OrderAlreadySubmitted:
+            # Re-raised here, to give the user a specific error, rather than the
+            # generic message to try again.
+            raise
         except NothingToTranslateError:
             # No page in the order has a locale left to send. Smartling was never
             # reached, so repeating the click cannot change the outcome.
@@ -361,7 +344,7 @@ class OrderViewSet(ModelViewSet):
     # class attribute here fails type checking.
     @cached_property
     def permission_policy(self):
-        return OrderPermissionPolicy(self.model)
+        return order_permission_policy
 
     @cached_property
     def url_namespace(self):  # pyright: ignore[reportIncompatibleVariableOverride]

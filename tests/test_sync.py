@@ -20,11 +20,15 @@ from wagtail_localize_smartling.models import Job, JobTranslation
 from wagtail_localize_smartling.sync import (
     BATCH_STALL_LIMIT_SECONDS,
     SYNC_LEASE_SECONDS,
+    BatchFileUnusable,
+    BatchStalled,
+    FileAction,
     FileURIMismatch,
     SyncJobException,
     _check_and_import_completed_locales,
     _compute_translation_hash,
     _download_and_apply_translations,
+    _get_next_action_for_file,
     _import_translation_for_locale,
     _initial_sync,
     _release_claim,
@@ -747,9 +751,8 @@ class TestAPushResumesTheBatchItOpened:
     A push that stopped part-way asks its open batch about each file, instead of
     opening a second batch.
 
-    Smartling processes one batch per job at a time and refuses a file URI a
-    batch already holds, so we determine what happened with the batch's files,
-    and resume for any files that need to be resumed.
+    Smartling refuses a file URI a batch already holds, so a second batch could
+    not take the files the first one has.
     """
 
     def test_the_batch_is_recorded_before_the_first_file_is_uploaded(
@@ -759,7 +762,7 @@ class TestAPushResumesTheBatchItOpened:
         batch_uid_while_uploading = None
         project_id = settings.WAGTAIL_LOCALIZE_SMARTLING["PROJECT_ID"]
 
-        def accept_the_file(request):
+        def note_the_batch_uid_and_accept_the_file(request):
             nonlocal batch_uid_while_uploading
             batch_uid_while_uploading = Job.objects.get(pk=job.pk).batch_uid
             return 202, {}, json.dumps({"response": {"code": "ACCEPTED", "data": {}}})
@@ -767,7 +770,7 @@ class TestAPushResumesTheBatchItOpened:
         responses.add_callback(
             method="POST",
             url=f"https://api.smartling.com/job-batches-api/v2/projects/{quote(project_id)}/batches/{BATCH_UID}/file",
-            callback=accept_the_file,
+            callback=note_the_batch_uid_and_accept_the_file,
         )
 
         _initial_sync(job)
@@ -814,9 +817,19 @@ class TestAPushResumesTheBatchItOpened:
         assert job.file_uri == file_uri
         assert get_batch_uploads_from_responses(responses) == []
 
-    def test_a_file_the_batch_is_still_reading_is_left_for_the_next_sweep(
-        self, root_page, smartling_get_batch_status, responses
+    @pytest.mark.parametrize(
+        "batch_item_status",
+        ["UPLOADING", "A_STATUS_SMARTLING_ADDED_LATER", "CANCELED"],
+        ids=[
+            "the batch is still reading the file",
+            "a status this code does not list",
+            "the batch was told not to expect the file",
+        ],
+    )
+    def test_a_file_the_push_can_only_wait_for_is_left_for_a_later_sweep(
+        self, batch_item_status, root_page, smartling_get_batch_status, responses
     ):
+        """The file is not sent now, not recorded as sent, and the push it belongs to has not failed."""
         job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
         pending = job.files.get()
         smartling_get_batch_status(
@@ -825,40 +838,20 @@ class TestAPushResumesTheBatchItOpened:
             files=[
                 {
                     "fileUri": client.get_file_uri_for_job_file(job_file=pending),
-                    "status": "UPLOADING",
+                    "status": batch_item_status,
                     "errors": "",
                 }
             ],
         )
 
-        _initial_sync(job)
+        sync_job(job.pk)
 
+        job.refresh_from_db()
         pending.refresh_from_db()
         assert pending.file_uri == ""
         assert get_batch_uploads_from_responses(responses) == []
-
-    def test_a_file_in_a_state_we_do_not_recognise_is_left_for_the_next_sweep(
-        self, root_page, smartling_get_batch_status, responses
-    ):
-        job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
-        pending = job.files.get()
-        smartling_get_batch_status(
-            batch_uid=EARLIER_BATCH_UID,
-            status="ADDING_FILES",
-            files=[
-                {
-                    "fileUri": client.get_file_uri_for_job_file(job_file=pending),
-                    "status": "ATTACHING",
-                    "errors": "",
-                }
-            ],
-        )
-
-        _initial_sync(job)
-
-        pending.refresh_from_db()
-        assert pending.file_uri == ""
-        assert get_batch_uploads_from_responses(responses) == []
+        assert not job.sync_blocked
+        assert job.consecutive_sync_failures == 0
 
     def test_a_file_a_completed_batch_never_received_goes_into_a_new_batch(
         self, root_page, smartling_get_batch_status, smartling_create_batch_for_job, responses, settings
@@ -929,39 +922,7 @@ class TestAPushResumesTheBatchItOpened:
         assert job.consecutive_sync_failures == 0
         assert not job.sync_blocked
 
-    def test_a_file_cancelled_inside_a_live_batch_in_smarling_waits_for_the_batch_to_finish(
-        self, root_page, smartling_get_batch_status, responses
-    ):
-        """
-        Cancelling a file (in Smartling) is what lets a batch run without it, so
-        the batch will finish and it can be re-sent.
-        """
-        job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
-        pending = job.files.get()
-        smartling_get_batch_status(
-            batch_uid=EARLIER_BATCH_UID,
-            status="ADDING_FILES",
-            files=[
-                {
-                    "fileUri": client.get_file_uri_for_job_file(job_file=pending),
-                    "status": "CANCELED",
-                    "errors": "",
-                }
-            ],
-        )
-
-        sync_job(job.pk)
-
-        job.refresh_from_db()
-        pending.refresh_from_db()
-        assert not job.sync_blocked
-        assert job.consecutive_sync_failures == 0
-        assert pending.file_uri == ""
-        assert get_batch_uploads_from_responses(responses) == []
-
-    def test_visual_context_waits_until_every_file_has_been_sent(
-        self, root_page, smartling_get_batch_status, responses
-    ):
+    def test_visual_context_waits_until_every_file_has_been_sent(self, root_page, smartling_get_batch_status):
         job = two_file_job(root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
         landed, pending = job.files.all()
         landed.file_uri = client.get_file_uri_for_job_file(job_file=landed)
@@ -1005,7 +966,7 @@ class TestAPushResumesTheBatchItOpened:
         assert get_batch_uploads_from_responses(responses) == []
 
     def test_a_batch_that_is_still_changing_is_waited_for_rather_than_failed(
-        self, root_page, smartling_get_batch_status, responses
+        self, root_page, smartling_get_batch_status
     ):
         job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
         smartling_get_batch_status(
@@ -1021,9 +982,13 @@ class TestAPushResumesTheBatchItOpened:
         assert job.consecutive_sync_failures == 0
         assert job.last_sync_error == ""
 
-    def test_a_batch_that_stops_changing_is_recorded_as_a_failed_sync(
-        self, root_page, smartling_get_batch_status, responses
-    ):
+    def test_a_batch_that_stops_changing_blocks_the_job(self, root_page, smartling_get_batch_status):
+        """
+        Blocking lifts the pages' locks and puts a resubmit on the order page.
+
+        An unblocked job leaves those pages locked for their locales while no
+        later sweep can make the batch deliver them.
+        """
         job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
         smartling_get_batch_status(
             batch_uid=EARLIER_BATCH_UID,
@@ -1036,14 +1001,12 @@ class TestAPushResumesTheBatchItOpened:
             sync_job(job.pk)
 
         job.refresh_from_db()
+        assert job.sync_blocked
+        assert job.needs_a_new_job
         assert job.consecutive_sync_failures == 1
         assert job.last_sync_error != ""
-        # A batch can start moving again, so one quiet spell must not strand the job.
-        assert not job.sync_blocked
 
-    def test_a_file_the_batch_never_finishes_reading_is_recorded_as_a_failed_sync(
-        self, root_page, smartling_get_batch_status, responses
-    ):
+    def test_a_file_the_batch_never_finishes_reading_blocks_the_job(self, root_page, smartling_get_batch_status):
         job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
         pending = job.files.get()
         smartling_get_batch_status(
@@ -1063,10 +1026,11 @@ class TestAPushResumesTheBatchItOpened:
             sync_job(job.pk)
 
         job.refresh_from_db()
+        assert job.sync_blocked
         assert job.consecutive_sync_failures == 1
 
     def test_a_batch_that_has_delivered_every_file_is_not_mistaken_for_a_quiet_one(
-        self, root_page, smartling_get_batch_status, responses
+        self, root_page, smartling_get_batch_status
     ):
         """A finished batch stops changing because it is done, not because it is stuck."""
         job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
@@ -1086,28 +1050,7 @@ class TestAPushResumesTheBatchItOpened:
         assert pending.file_uri == file_uri
         assert job.consecutive_sync_failures == 0
 
-    def test_a_batch_that_stays_quiet_never_blocks_the_job(
-        self, root_page, smartling_get_batch_status, smartling_settings, responses
-    ):
-        """A blocked job is never pushed again, so it should not get blocked from a quiet batch."""
-        smartling_settings.SYNC_FAILURE_LIMIT = 2
-        job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
-        stalled_at = timezone.now() - timedelta(seconds=BATCH_STALL_LIMIT_SECONDS + 1)
-        for _ in range(3):
-            smartling_get_batch_status(
-                batch_uid=EARLIER_BATCH_UID, status="EXECUTING", files=[], updated_date=stalled_at
-            )
-            with pytest.raises(SyncJobException):
-                sync_job(job.pk)
-
-        job.refresh_from_db()
-        assert job.consecutive_sync_failures == 3
-        assert not job.sync_blocked
-
-    def test_a_batch_that_starts_moving_again_finishes_the_push_it_held_up(
-        self, root_page, smartling_get_batch_status, smartling_settings, responses, settings
-    ):
-        smartling_settings.SYNC_FAILURE_LIMIT = 1
+    def test_a_batch_that_starts_moving_again_finishes_the_push_it_held_up(self, root_page, smartling_get_batch_status):
         job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
         pending = job.files.get()
         file_uri = client.get_file_uri_for_job_file(job_file=pending)
@@ -1115,10 +1058,9 @@ class TestAPushResumesTheBatchItOpened:
             batch_uid=EARLIER_BATCH_UID,
             status="EXECUTING",
             files=[],
-            updated_date=timezone.now() - timedelta(seconds=BATCH_STALL_LIMIT_SECONDS + 1),
+            updated_date=timezone.now() - timedelta(seconds=BATCH_STALL_LIMIT_SECONDS - 60),
         )
-        with pytest.raises(SyncJobException):
-            sync_job(job.pk)
+        sync_job(job.pk)
 
         smartling_get_batch_status(
             batch_uid=EARLIER_BATCH_UID,
@@ -1131,16 +1073,28 @@ class TestAPushResumesTheBatchItOpened:
         pending.refresh_from_db()
         assert pending.file_uri == file_uri
         assert not job.push_is_incomplete
+        assert not job.sync_blocked
         assert job.consecutive_sync_failures == 0
 
-    def test_a_file_that_failed_inside_a_live_batch_blocks_the_job(
-        self, root_page, smartling_get_batch_status, responses
+    @pytest.mark.parametrize(
+        "batch_status",
+        ["ADDING_FILES", "COMPLETED"],
+        ids=["the batch is still taking files", "the batch has completed"],
+    )
+    def test_a_file_that_failed_blocks_the_job_whatever_the_batch_is_doing(
+        self, batch_status, root_page, smartling_get_batch_status, responses
     ):
+        """
+        Smartling will not take the same bytes again, so a new batch for them would only hide the failure.
+
+        Blocking is what offers the editor a new job, which is the only way
+        these translations can still be had.
+        """
         job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
         pending = job.files.get()
         smartling_get_batch_status(
             batch_uid=EARLIER_BATCH_UID,
-            status="ADDING_FILES",
+            status=batch_status,
             files=[
                 {
                     "fileUri": client.get_file_uri_for_job_file(job_file=pending),
@@ -1154,9 +1108,198 @@ class TestAPushResumesTheBatchItOpened:
             sync_job(job.pk)
 
         job.refresh_from_db()
+        pending.refresh_from_db()
         assert job.sync_blocked
         assert job.consecutive_sync_failures == 1
+        assert job.needs_a_new_job
+        assert job.batch_uid == EARLIER_BATCH_UID
+        assert pending.file_uri == ""
         assert get_batch_uploads_from_responses(responses) == []
+
+    @pytest.mark.parametrize(
+        ("batch_item_errors", "expected_detail"),
+        [
+            ([{"key": "file.parse.error", "message": "could not parse"}], " (could not parse)"),
+            ({"key": "file.parse.error", "message": "could not parse"}, " (could not parse)"),
+            ([{"key": "file.parse.error", "message": ""}], " (file.parse.error)"),
+            ("could not parse", " (could not parse)"),
+            ("", ""),
+            ("really long message " * 40, f" ({('really long message ' * 40)[:149]}\u2026)"),
+        ],
+        ids=[
+            "a list of errors",
+            "one error, not in a list",
+            "an error that names no message",
+            "one string",
+            "nothing said",
+            "an error too long for the job's error field",
+        ],
+    )
+    def test_a_blocked_job_keeps_what_smartling_said_about_the_file(
+        self, batch_item_errors, expected_detail, root_page, smartling_get_batch_status, responses
+    ):
+        """Smartling's own words for the rejection reach last_sync_error, which the order's page shows."""
+        job = JobFactory(source_instance=root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
+        pending = job.files.get()
+        file_uri = client.get_file_uri_for_job_file(job_file=pending)
+        smartling_get_batch_status(
+            batch_uid=EARLIER_BATCH_UID,
+            status="ADDING_FILES",
+            files=[{"fileUri": file_uri, "status": "FAILED", "errors": batch_item_errors}],
+        )
+
+        with pytest.raises(SyncJobException):
+            sync_job(job.pk)
+
+        job.refresh_from_db()
+        expected = f"Smartling could not accept {file_uri}{expected_detail} in batch {EARLIER_BATCH_UID}"
+        assert job.last_sync_error == expected
+
+    def test_a_blocked_job_names_every_file_smartling_rejected(self, root_page, smartling_get_batch_status, responses):
+        job = two_file_job(root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
+        first, second = job.files.all()
+        first_uri = client.get_file_uri_for_job_file(job_file=first)
+        second_uri = client.get_file_uri_for_job_file(job_file=second)
+        smartling_get_batch_status(
+            batch_uid=EARLIER_BATCH_UID,
+            status="ADDING_FILES",
+            files=[
+                {"fileUri": first_uri, "status": "FAILED", "errors": "no strings to translate"},
+                {"fileUri": second_uri, "status": "FAILED", "errors": "could not parse"},
+            ],
+        )
+
+        with pytest.raises(SyncJobException):
+            sync_job(job.pk)
+
+        job.refresh_from_db()
+        expected = (
+            f"Smartling could not accept {first_uri} (no strings to translate), "
+            f"{second_uri} (could not parse) in batch {EARLIER_BATCH_UID}"
+        )
+        assert job.last_sync_error == expected
+
+    def test_a_file_that_failed_in_a_completed_batch_leaves_its_unsent_siblings_unsent(
+        self, root_page, smartling_get_batch_status, responses
+    ):
+        """
+        The job blocks here, so a file sent now would join a job that is never pushed again.
+
+        A completed batch would otherwise send on every file it has no record
+        of, and the second file is one of those.
+        """
+        job = two_file_job(root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
+        failed, never_sent = job.files.all()
+        smartling_get_batch_status(
+            batch_uid=EARLIER_BATCH_UID,
+            status="COMPLETED",
+            files=[
+                {
+                    "fileUri": client.get_file_uri_for_job_file(job_file=failed),
+                    "status": "FAILED",
+                    "errors": "could not parse",
+                }
+            ],
+        )
+
+        with pytest.raises(SyncJobException):
+            sync_job(job.pk)
+
+        job.refresh_from_db()
+        never_sent.refresh_from_db()
+        assert job.sync_blocked
+        assert never_sent.file_uri == ""
+        assert job.batch_uid == EARLIER_BATCH_UID
+        assert get_batch_uploads_from_responses(responses) == []
+
+    def test_a_file_that_failed_does_not_cost_the_job_the_files_that_landed(
+        self, root_page, smartling_get_batch_status, responses
+    ):
+        """
+        The job's files are walked in pk order, and the one that failed comes
+        first, so recording cannot depend on reaching the end of the walk.
+        """
+        job = two_file_job(root_page, synced=True, batch_uid=EARLIER_BATCH_UID, files__pushed=False)
+        failed, landed = job.files.all()
+        landed_uri = client.get_file_uri_for_job_file(job_file=landed)
+        smartling_get_batch_status(
+            batch_uid=EARLIER_BATCH_UID,
+            status="ADDING_FILES",
+            files=[
+                {
+                    "fileUri": client.get_file_uri_for_job_file(job_file=failed),
+                    "status": "FAILED",
+                    "errors": "could not parse",
+                },
+                {"fileUri": landed_uri, "status": "COMPLETED", "errors": ""},
+            ],
+        )
+
+        with pytest.raises(SyncJobException):
+            sync_job(job.pk)
+
+        job.refresh_from_db()
+        landed.refresh_from_db()
+        failed.refresh_from_db()
+        assert landed.file_uri == landed_uri
+        assert failed.file_uri == ""
+        assert job.sync_blocked
+        assert get_batch_uploads_from_responses(responses) == []
+
+
+class TestWhatTheBatchSaysAboutEachFileOfAResumedPush:
+    """
+    Every pair of batch status and batch item status a resumed push can meet.
+
+    While the batch can still take files, the push waits for a batch item status
+    this code does not list. Once the batch has completed, a file in that status
+    goes in a new batch instead.
+    """
+
+    @pytest.mark.parametrize("batch_status", ["DRAFT", "ADDING_FILES", "EXECUTING"])
+    @pytest.mark.parametrize(
+        ("batch_item_status", "expected_action"),
+        [
+            (None, FileAction.SEND_IT_IN_A_BATCH),
+            ("UPLOADED", FileAction.RECORD_IT_AS_SENT),
+            ("PROCESSING", FileAction.RECORD_IT_AS_SENT),
+            ("COMPLETED", FileAction.RECORD_IT_AS_SENT),
+            ("FAILED", FileAction.REPORT_IT_UNUSABLE),
+            ("CANCELED", FileAction.WAIT_FOR_A_LATER_BATCH),
+            ("UPLOADING", FileAction.WAIT_FOR_THIS_BATCH),
+            ("A_STATUS_SMARTLING_ADDED_LATER", FileAction.WAIT_FOR_THIS_BATCH),
+        ],
+    )
+    def test_a_batch_that_has_not_finished(self, batch_status, batch_item_status, expected_action):
+        action = _get_next_action_for_file(batch_status=batch_status, batch_item_status=batch_item_status)
+
+        assert action == expected_action
+
+    @pytest.mark.parametrize(
+        ("batch_item_status", "expected_action"),
+        [
+            (None, FileAction.SEND_IT_IN_A_BATCH),
+            ("UPLOADED", FileAction.RECORD_IT_AS_SENT),
+            ("PROCESSING", FileAction.RECORD_IT_AS_SENT),
+            ("COMPLETED", FileAction.RECORD_IT_AS_SENT),
+            ("FAILED", FileAction.REPORT_IT_UNUSABLE),
+            ("CANCELED", FileAction.SEND_IT_IN_A_BATCH),
+            ("UPLOADING", FileAction.SEND_IT_IN_A_BATCH),
+            ("A_STATUS_SMARTLING_ADDED_LATER", FileAction.SEND_IT_IN_A_BATCH),
+        ],
+    )
+    def test_a_completed_batch_sends_on_what_it_did_not_deliver_but_did_not_reject(
+        self, batch_item_status, expected_action
+    ):
+        """
+        A finished batch moves no further, so a file it did not deliver but did not reject needs its own batch.
+
+        A file Smartling marked FAILED is reported unusable, the same as in a
+        batch that is still running.
+        """
+        action = _get_next_action_for_file(batch_status="COMPLETED", batch_item_status=batch_item_status)
+
+        assert action == expected_action
 
 
 class TestPollingIsPerFile:
@@ -1441,6 +1584,8 @@ def register_create_job_rejection(responses, settings, *, message: str) -> None:
         (FailedResponse(code="SERVER", errors=[], status_code=503), False),
         (FailedResponse(code="UNKNOWN", errors=[], status_code=None), False),
         (TimeoutError("timed out"), False),
+        (BatchStalled("batch has not changed since yesterday"), True),
+        (BatchFileUnusable("Smartling could not accept job_1_ts_1.po"), True),
     ],
 )
 def test_is_failure_permanent(exc, expected_failure_permanent):

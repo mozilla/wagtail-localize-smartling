@@ -27,8 +27,8 @@ from wagtail_localize.views.submit_translations import (
 
 from .components import LandedTranslationsPanel
 from .forms import JobForm, ResubmitOrderForm
-from .models import Job, Order, Project
-from .permissions import job_permission_policy
+from .models import Job, NothingToTranslateError, Order, Project, ResendScope
+from .permissions import job_permission_policy, order_permission_policy, user_may_resubmit
 from .templatetags.wagtail_localize_smartling_admin_tags import smartling_job_url
 from .utils import (
     format_smartling_project_url,
@@ -36,10 +36,14 @@ from .utils import (
     subtree_pages_arrive_later,
     suggest_source_locale,
 )
-from .viewsets import OrderPermissionPolicy
 
 
 logger = logging.getLogger(__name__)
+
+NOTHING_LEFT_TO_SEND_MESSAGE = _(
+    "'%(name)s' has nothing left to send: every page in it has been translated or is still with Smartling."
+)
+COULD_NOT_RESEND_MESSAGE = _("'%(name)s' could not be sent to Smartling. Nothing was sent; try again.")
 
 
 class SmartlingStatusView(  # pyright: ignore[reportIncompatibleMethodOverride, reportGeneralTypeIssues]
@@ -116,6 +120,11 @@ class SmartlingResubmitJobView(  # pyright: ignore[reportIncompatibleMethodOverr
     def permission_policy(self):
         return job_permission_policy
 
+    @cached_property
+    def resend_scope(self) -> ResendScope:
+        """What a new job would carry, worked out once for the request."""
+        return self.object.get_resend_scope()
+
     def get_breadcrumbs_items(self):  # pyright: ignore[reportIncompatibleMethodOverride]
         return super().get_breadcrumbs_items() + [
             {"url": self.orders_report_url, "label": _("Smartling orders")},
@@ -128,6 +137,11 @@ class SmartlingResubmitJobView(  # pyright: ignore[reportIncompatibleMethodOverr
         )
 
     def dispatch(self, request, *args, **kwargs):
+        # PermissionCheckedMixin checks this too, but not until super().dispatch()
+        # below, which the branches that name the order return before reaching.
+        if not user_may_resubmit(request.user):
+            return permission_denied(request)
+
         self.object = self.get_object()
         if not self.object.needs_a_new_job:
             return permission_denied(request)
@@ -140,8 +154,8 @@ class SmartlingResubmitJobView(  # pyright: ignore[reportIncompatibleMethodOverr
 
         self.orders_report_url = reverse("wagtail_localize_smartling_jobs:index")
 
-        if not self.object.translations_a_new_job_must_carry():
-            return self.nothing_left_to_send(request)
+        if not self.resend_scope.to_send_again:
+            return self._report_nothing_left_to_send(request)
 
         return super().dispatch(request, *args, **kwargs)
 
@@ -157,28 +171,31 @@ class SmartlingResubmitJobView(  # pyright: ignore[reportIncompatibleMethodOverr
             return self.render_to_response(self.get_context_data(form=form))
 
         order = self.object.order
-        still_with_translators = list(self.object.pages_still_with_translators())
-        taken_over = self.object.pages_a_later_send_took_over()
+        still_with_translators = self.resend_scope.still_with_translators
+        taken_over = self.resend_scope.taken_over_by_a_later_send
         try:
             order.submit(
                 user=request.user,
                 job_name=form.cleaned_data["job_name"],
-                # Held back rather than dropped by submit(), so that they are
-                # not reported as pages that have already been translated.
+                # Excluded here rather than left for submit() to drop, which
+                # would report them as already translated.
                 items=order.order_items.exclude(
                     translation_source__in=still_with_translators + taken_over
                 ).select_related("translation_source"),
-                translations=self.object.translations_a_new_job_must_carry(),
+                translations=self.resend_scope.to_send_again,
             )
-        except ValueError:
+        except NothingToTranslateError:
             # A locale stopped, or landed, between opening this screen and
             # confirming it.
-            return self.nothing_left_to_send(request)
+            return self._report_nothing_left_to_send(request)
         except Exception:
+            # A name taken between the form checking it and submit() checking
+            # it again lands here, as does Project.get_current() reaching
+            # Smartling on a cold cache.
             logger.exception("Could not resubmit order %s", order.pk)
             messages.error(
                 request,
-                _("'%(name)s' could not be sent to Smartling. Nothing was sent; try again.") % {"name": order.name},
+                COULD_NOT_RESEND_MESSAGE % {"name": order.name},
             )
             return redirect(self.get_success_url())
 
@@ -226,18 +243,18 @@ class SmartlingResubmitJobView(  # pyright: ignore[reportIncompatibleMethodOverr
     def get_success_url(self):
         return get_valid_next_url_from_request(self.request) or self.orders_report_url
 
-    def nothing_left_to_send(self, request):
+    def _report_nothing_left_to_send(self, request):
+        """Say why no new job was made, then redirect where a successful resend would."""
         messages.info(
             request,
-            _("'%(name)s' has nothing left to send: every page in it has been translated or is still with Smartling.")
-            % {"name": self.object.order.name},
+            NOTHING_LEFT_TO_SEND_MESSAGE % {"name": self.object.order.name},
         )
         return redirect(self.get_success_url())
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(object=self.object, **kwargs)
         context["view"] = self
-        pending = self.object.translations_a_new_job_must_carry()
+        pending = self.resend_scope.to_send_again
         context["order"] = self.object.order
         context["page_count"] = len(
             {
@@ -261,21 +278,24 @@ class SmartlingResubmitJobView(  # pyright: ignore[reportIncompatibleMethodOverr
         return context
 
 
+# At runtime this is a plain mixin. The real base arrives through
+# SmartlingSubmitPageTranslationView and SmartlingSubmitSnippetTranslationView.
+# The TYPE_CHECKING base only gives the type checker the method signatures.
 class SmartlingSubmitTranslationMixin(SubmitTranslationView if TYPE_CHECKING else object):
     """
-    Give the user a success message that states that the object joined an order.
+    Replace wagtail-localize's success message when the object joined an order.
 
-    wagtail_localize's success message is generic, but a little misleading for
-    what happens in this library, since translating a page doesn't necessarily
-    submit the translation to smartling; it may only create an order and need
-    the user to submit the order to smartling.
+    wagtail-localize reports that the object was submitted for translation. An
+    object that joined an order has not reached Smartling, so wagtail-localize's
+    message is misleading (the order must be sent first).
+    Subclasses must implement get_order_success_message.
     """
 
     def get_order_success_message(self, order: Order) -> str:
         raise NotImplementedError
 
     def get_success_message(self, locales):
-        order = self._order_joined()
+        order = self._get_joined_order()
         if order is None:
             return super().get_success_message(locales)  # pyright: ignore[reportAttributeAccessIssue]
 
@@ -288,7 +308,7 @@ class SmartlingSubmitTranslationMixin(SubmitTranslationView if TYPE_CHECKING els
                 ),
             )
 
-        if not OrderPermissionPolicy(Order).user_has_permission_for_instance(self.request.user, "change", order):
+        if not order_permission_policy.user_has_permission_for_instance(self.request.user, "change", order):
             return f"{message} {gettext('Someone who manages Smartling orders will need to send it.')}"
 
         return format_html(
@@ -304,7 +324,7 @@ class SmartlingSubmitTranslationMixin(SubmitTranslationView if TYPE_CHECKING els
             return False
 
         component_form = self._smartling_component_form()
-        return component_form is not None and component_form.adds_a_subtree
+        return component_form is not None and component_form.is_subtree_included
 
     def _smartling_component_form(self) -> JobForm | None:
         """This library's own form on the submit page, once it has been cleaned."""
@@ -314,7 +334,7 @@ class SmartlingSubmitTranslationMixin(SubmitTranslationView if TYPE_CHECKING els
                 return form if hasattr(form, "cleaned_data") else None
         return None
 
-    def _order_joined(self) -> Order | None:
+    def _get_joined_order(self) -> Order | None:
         """The order this object was just added to, or None if it was not."""
         component_form = self._smartling_component_form()
         if component_form is None:
@@ -327,10 +347,10 @@ class SmartlingSubmitTranslationMixin(SubmitTranslationView if TYPE_CHECKING els
         if order is None or order.pk is None:
             return None
 
-        # An order that already existed proves nothing either: a submission
-        # that ends up with nothing to translate adds no page to it.
-        source = TranslationSource.objects.get_for_instance_or_none(self.object)  # pyright: ignore[reportAttributeAccessIssue]
-        if source is None or not order.order_items.filter(translation_source=source).exists():
+        # An order that already existed needs the check too. A submission with
+        # nothing to translate adds no page to it.
+        translation_source = TranslationSource.objects.get_for_instance_or_none(self.object)  # pyright: ignore[reportAttributeAccessIssue]
+        if translation_source is None or not order.order_items.filter(translation_source=translation_source).exists():
             return None
         return order
 
