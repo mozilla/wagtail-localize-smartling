@@ -38,7 +38,7 @@
                     <li>
                         <a href="{% url 'wagtail_localize_smartling_jobs:inspect' order.pk %}">{{ order }}</a> &mdash;
                         {% blocktranslate with age=order.latest_sync_error_at|timesince trimmed %}
-                            gave up {{ age }} ago
+                            last sync failed {{ age }} ago
                         {% endblocktranslate %}
                     </li>
                 {% endfor %}
@@ -59,7 +59,7 @@
                 {% for order in stalled_orders.orders %}
                     <li>
                         <a href="{% url 'wagtail_localize_smartling_jobs:inspect' order.pk %}">{{ order }}</a> &mdash;
-                        {% blocktranslate with age=order.latest_sync_error_at|timesince trimmed %}
+                        {% blocktranslate with age=order.latest_progress_at|timesince trimmed %}
                             no progress for {{ age }}
                         {% endblocktranslate %}
                     </li>

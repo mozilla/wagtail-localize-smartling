@@ -1,9 +1,12 @@
+from datetime import timedelta
+
 import pytest
 
 from bs4 import BeautifulSoup
 from django.contrib.auth.models import Permission
 from django.contrib.contenttypes.models import ContentType
 from django.urls import reverse
+from django.utils import timezone
 from wagtail.models import Locale
 from wagtail_localize.models import TranslationSource
 
@@ -193,11 +196,15 @@ def test_the_panel_lists_an_order_whose_upload_stopped_part_way(client, root_pag
     order = OrderFactory(created_by=superuser, name="Half sent")
     job = JobFactory(source_instance=root_page, order=order, synced=True, files__pushed=False)
     job.record_sync_failure(ValueError("file rejected"), permanent=True, pushing=True)
+    job.last_sync_error_at = timezone.now() - timedelta(days=2)
+    job.save(update_fields=["last_sync_error_at"])
 
     panel = dashboard_panel(client, superuser)
 
     assert_groups_shown(panel, PANEL_NEEDS_SENDING_AGAIN)
     assert "Half sent" in panel_text(panel)
+    # timesince joins the number to its unit with a non-breaking space.
+    assert "last sync failed 2\u00a0days ago" in panel_text(panel)
 
 
 def test_the_panel_calls_a_blocked_send_stuck_when_smartling_has_every_file(client, root_page, superuser):
@@ -218,12 +225,32 @@ def test_the_panel_calls_a_blocked_send_stuck_when_smartling_has_every_file(clie
 def test_the_panel_lists_an_order_whose_send_is_stuck(client, root_page, superuser):
     order = OrderFactory(created_by=superuser, name="Stalled")
     job = JobFactory(source_instance=root_page, order=order, synced=True)
+    job.last_synced_at = timezone.now() - timedelta(days=3)
+    job.save(update_fields=["last_synced_at"])
+    # Retried every sweep, so the last failure is always recent and says
+    # nothing about how long the order has been going nowhere.
     job.record_sync_failure(TimeoutError("batch has not moved"), permanent=False, pushing=False)
 
     panel = dashboard_panel(client, superuser)
 
     assert_groups_shown(panel, PANEL_STUCK_STILL_RETRYING)
     assert "Stalled" in panel_text(panel)
+    # timesince joins the number to its unit with a non-breaking space.
+    assert "no progress for 3\u00a0days" in panel_text(panel)
+
+
+def test_a_stuck_order_that_never_synced_is_timed_from_when_its_job_was_made(client, root_page, superuser):
+    order = OrderFactory(created_by=superuser, name="Never reached Smartling")
+    job = JobFactory(source_instance=root_page, order=order, unsynced=True)
+    job.record_sync_failure(ConnectionError("Smartling unreachable"), permanent=False, pushing=True)
+    job.created_at = timezone.now() - timedelta(days=5)
+    job.save(update_fields=["created_at"])
+    assert job.last_synced_at is None
+
+    panel = dashboard_panel(client, superuser)
+
+    assert_groups_shown(panel, PANEL_STUCK_STILL_RETRYING)
+    assert "no progress for 5\u00a0days" in panel_text(panel)
 
 
 def test_the_panel_leaves_out_an_order_whose_failed_send_was_sent_again(client, root_page, superuser):

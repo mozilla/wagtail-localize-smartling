@@ -5,6 +5,7 @@ if TYPE_CHECKING:
     from laces.typing import RenderContext
 
 from django.db.models import BooleanField, Count, ExpressionWrapper, Subquery
+from django.db.models.functions import Coalesce
 from django.forms import Media
 from wagtail.admin.staticfiles import versioned_static
 from wagtail.admin.ui.components import Component
@@ -85,10 +86,19 @@ class OpenOrdersPanel(SmartlingDashboardPanel):
             .order_by("latest_sync_error_at")
         )
 
+        stalled_orders = failing_orders.filter(latest_push_is_blocked=False).annotate(
+            # A retried job fails afresh every sweep, so how long it has gone
+            # nowhere is measured from its last successful sync. A job that
+            # never synced has gone nowhere since it was made.
+            latest_progress_at=Subquery(
+                latest_job.annotate(progress_at=Coalesce("last_synced_at", "created_at")).values("progress_at")[:1]
+            ),
+        )
+
         groups = {
             "open_orders": self._group(open_orders),
             "blocked_orders": self._group(failing_orders.filter(latest_push_is_blocked=True)),
-            "stalled_orders": self._group(failing_orders.filter(latest_push_is_blocked=False)),
+            "stalled_orders": self._group(stalled_orders),
         }
         return {
             **groups,
