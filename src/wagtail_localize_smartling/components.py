@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from laces.typing import RenderContext
 
-from django.db.models import Count, Subquery
+from django.db.models import BooleanField, Count, ExpressionWrapper, Subquery
 from django.forms import Media
 from wagtail.admin.staticfiles import versioned_static
 from wagtail.admin.ui.components import Component
@@ -69,9 +69,17 @@ class OpenOrdersPanel(SmartlingDashboardPanel):
         order_ids_with_a_failed_job = Job.objects.filter(last_sync_error_at__isnull=False).values("order")
         failing_orders = (
             Order.objects.filter(submitted_at__isnull=False, pk__in=order_ids_with_a_failed_job)
-            .annotate(
-                latest_sync_error_at=Subquery(latest_job.values("last_sync_error_at")[:1]),
-                latest_sync_blocked=Subquery(latest_job.values("sync_blocked")[:1]),
+            .annotate(latest_sync_error_at=Subquery(latest_job.values("last_sync_error_at")[:1]))
+            # Aliased, not annotated: the groups below filter on it and nothing reads it.
+            .alias(
+                latest_push_is_blocked=Subquery(
+                    latest_job.annotate(
+                        push_is_blocked=ExpressionWrapper(
+                            Job.push_is_blocked_condition(),
+                            output_field=BooleanField(),
+                        )
+                    ).values("push_is_blocked")[:1]
+                )
             )
             .filter(latest_sync_error_at__isnull=False)
             .order_by("latest_sync_error_at")
@@ -79,8 +87,8 @@ class OpenOrdersPanel(SmartlingDashboardPanel):
 
         groups = {
             "open_orders": self._group(open_orders),
-            "blocked_orders": self._group(failing_orders.filter(latest_sync_blocked=True)),
-            "stalled_orders": self._group(failing_orders.filter(latest_sync_blocked=False)),
+            "blocked_orders": self._group(failing_orders.filter(latest_push_is_blocked=True)),
+            "stalled_orders": self._group(failing_orders.filter(latest_push_is_blocked=False)),
         }
         return {
             **groups,

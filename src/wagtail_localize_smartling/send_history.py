@@ -33,7 +33,7 @@ class SendRow:
     @property
     def push_is_blocked(self) -> bool:
         """Whether this send gave up with pages still to go to Smartling."""
-        return self.job.sync_blocked and self.job.push_is_incomplete
+        return self.job.push_is_blocked
 
     @property
     def status_label(self) -> str | Promise:

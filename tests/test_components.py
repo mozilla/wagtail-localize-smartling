@@ -191,13 +191,28 @@ def test_the_panel_lists_an_order_whose_submission_failed(client, root_page, sup
 
 def test_the_panel_lists_an_order_whose_upload_stopped_part_way(client, root_page, superuser):
     order = OrderFactory(created_by=superuser, name="Half sent")
-    job = JobFactory(source_instance=root_page, order=order, synced=True)
+    job = JobFactory(source_instance=root_page, order=order, synced=True, files__pushed=False)
     job.record_sync_failure(ValueError("file rejected"), permanent=True, pushing=True)
 
     panel = dashboard_panel(client, superuser)
 
     assert_groups_shown(panel, PANEL_NEEDS_SENDING_AGAIN)
     assert "Half sent" in panel_text(panel)
+
+
+def test_the_panel_calls_a_blocked_send_stuck_when_smartling_has_every_file(client, root_page, superuser):
+    # Blocking stops the pushing, not the polling, so a job that gave up once
+    # its last file had landed can still deliver its translations.
+    order = OrderFactory(created_by=superuser, name="Everything sent")
+    job = JobFactory(source_instance=root_page, order=order, synced=True)
+    job.record_sync_failure(ValueError("could not authorize"), permanent=True, pushing=True)
+    assert job.sync_blocked
+    assert not job.push_is_incomplete
+
+    panel = dashboard_panel(client, superuser)
+
+    assert_groups_shown(panel, PANEL_STUCK_STILL_RETRYING)
+    assert "Everything sent" in panel_text(panel)
 
 
 def test_the_panel_lists_an_order_whose_send_is_stuck(client, root_page, superuser):
@@ -213,15 +228,17 @@ def test_the_panel_lists_an_order_whose_send_is_stuck(client, root_page, superus
 
 def test_the_panel_leaves_out_an_order_whose_failed_send_was_sent_again(client, root_page, superuser):
     resent_order = OrderFactory(created_by=superuser, name="Resent")
-    failed_job = JobFactory(source_instance=root_page, order=resent_order, synced=True)
+    failed_job = JobFactory(source_instance=root_page, order=resent_order, synced=True, files__pushed=False)
     failed_job.record_sync_failure(ValueError("duplicate name"), permanent=True, pushing=True)
-    # Resubmitting sends the order again, which means that this order shold not
+    # Resubmitting sends the order again, which means that this order should not
     # show up on the dashboard panel.
     JobFactory(source_instance=root_page, order=resent_order, synced=True)
 
     # A failing order that was not resent does show up on the dashboard.
     still_failing_order = OrderFactory(created_by=superuser, name="Still failing")
-    still_failing_job = JobFactory(source_instance=root_page, order=still_failing_order, synced=True)
+    still_failing_job = JobFactory(
+        source_instance=root_page, order=still_failing_order, synced=True, files__pushed=False
+    )
     still_failing_job.record_sync_failure(ValueError("file rejected"), permanent=True, pushing=True)
 
     panel = dashboard_panel(client, superuser)
