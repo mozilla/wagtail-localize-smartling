@@ -3,6 +3,8 @@ Tests for the choice between sending a page to Smartling now and collecting it
 into an order, offered on wagtail-localize's submit-for-translation form.
 """
 
+import logging
+
 from collections.abc import Callable
 from datetime import timedelta
 from html import unescape
@@ -91,6 +93,15 @@ def add_child_pages(page: Page, count: int) -> None:
 
 def add_page_to_order(order: wls_models.Order, page: Page, user: User) -> None:
     OrderItemFactory(order=order, translation_source=TranslationSourceFactory(source_instance=page), added_by=user)
+
+
+def get_warnings_logged_by_models(smartling_logs: pytest.LogCaptureFixture) -> list[str]:
+    """The messages rather than the records, so a test can assert on the text."""
+    return [
+        record.getMessage()
+        for record in smartling_logs.records
+        if record.name == "wagtail_localize_smartling.models" and record.levelno == logging.WARNING
+    ]
 
 
 def capture_enqueued_subtree_tasks(mocker: MockerFixture) -> list[Callable[[], Any]]:
@@ -436,7 +447,9 @@ def test_a_subtree_starting_a_new_order_creates_only_one_order(client, page, sup
     assert wls_models.Job.objects.count() == 0
 
 
-def test_a_subtree_whose_order_is_sent_midway_is_not_lost(client, page, superuser, smartling_project, mocker):
+def test_a_subtree_whose_order_is_sent_midway_is_not_lost(
+    client, page, superuser, smartling_project, mocker, smartling_logs
+):
     order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
     add_child_pages(page, count=3)
     client.force_login(superuser)
@@ -461,9 +474,16 @@ def test_a_subtree_whose_order_is_sent_midway_is_not_lost(client, page, superuse
     assert wls_models.Job.objects.exclude(order=order).count() == 3
     assert wls_models.Order.objects.count() == 4
     assert [job.order.order_items.count() for job in wls_models.Job.objects.exclude(order=order)] == [1, 1, 1]
+    logged_warnings = get_warnings_logged_by_models(smartling_logs)
+    assert len(logged_warnings) == 3
+    assert all(f"Order {order.pk} has already been submitted" in message for message in logged_warnings), (
+        logged_warnings
+    )
 
 
-def test_a_subtree_whose_order_is_deleted_midway_is_not_lost(client, page, superuser, smartling_project, mocker):
+def test_a_subtree_whose_order_is_deleted_midway_is_not_lost(
+    client, page, superuser, smartling_project, mocker, smartling_logs
+):
     order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
     add_child_pages(page, count=3)
     client.force_login(superuser)
@@ -485,6 +505,9 @@ def test_a_subtree_whose_order_is_deleted_midway_is_not_lost(client, page, super
     assert wls_models.Job.objects.count() == 3
     assert wls_models.Order.objects.count() == 3
     assert wls_models.Order.objects.filter(name="WNP 157").count() == 0
+    logged_warnings = get_warnings_logged_by_models(smartling_logs)
+    assert len(logged_warnings) == 3
+    assert all(f"Order {order.pk} is gone" in message for message in logged_warnings), logged_warnings
 
 
 def test_the_form_states_the_subtree_size_and_the_page_count_of_each_open_order(client, page, superuser):

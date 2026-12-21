@@ -1,5 +1,6 @@
 import dataclasses
 import json
+import logging
 
 from io import BytesIO
 from pathlib import Path
@@ -53,6 +54,23 @@ def locales(settings):
         LocaleSynchronization.objects.create(locale=locale, sync_from=default_locale)
 
     return locales
+
+
+@pytest.fixture()
+def smartling_logs(caplog):
+    """
+    This library's log records, for a test that asserts on them.
+
+    Its logger does not propagate, so pytest's handler on the root logger
+    would otherwise see nothing.
+    """
+    smartling_logger = logging.getLogger("wagtail_localize_smartling")
+    propagated_before = smartling_logger.propagate
+    smartling_logger.propagate = True
+    try:
+        yield caplog
+    finally:
+        smartling_logger.propagate = propagated_before
 
 
 @pytest.fixture()

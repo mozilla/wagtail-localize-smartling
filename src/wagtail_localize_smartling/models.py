@@ -1296,19 +1296,20 @@ def _reload_open_order(
     Read the order's submitted_at again, and answer with the order itself
     while it is still taking pages, or None once it has been sent or deleted.
 
-    Which of those two happened is logged, because the caller sends the page
-    as its own job either way. With lock_the_row the order is held until the
-    outermost transaction commits.
+    Both outcomes warn: the caller then sends the page to Smartling as its own
+    job, which costs money nobody asked to spend.
+
+    With lock_the_row the order is held until the outermost transaction commits.
     """
     orders = Order.objects.select_for_update() if lock_the_row else Order.objects.all()
     try:
         order.submitted_at = orders.values_list("submitted_at", flat=True).get(pk=order.pk)
     except Order.DoesNotExist:
-        logger.info("Order %s is gone, sending %s as its own job", order.pk, translation_source)
+        logger.warning("Order %s is gone, sending %s as its own job", order.pk, translation_source)
         return None
 
     if not order.is_draft:
-        logger.info("Order %s has already been submitted, sending %s as its own job", order.pk, translation_source)
+        logger.warning("Order %s has already been submitted, sending %s as its own job", order.pk, translation_source)
         return None
 
     return order
