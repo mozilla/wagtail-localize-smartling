@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from bs4 import BeautifulSoup
-from django.contrib.auth.models import User
+from django.contrib.auth.models import Permission, User
 from django.forms.utils import ErrorDict
 from django.http import HttpResponse
 from django.urls import reverse
@@ -89,6 +89,12 @@ def get_submission_redirect_url(page: Page) -> str:
 def add_child_pages(page: Page, count: int) -> None:
     for index in range(count):
         InfoPageFactory(parent=page, title=f"Child {index}")
+
+
+def give_user_view_order_permission(user: User) -> None:
+    user.user_permissions.add(
+        Permission.objects.get(content_type__app_label="wagtail_localize_smartling", codename="view_order")
+    )
 
 
 def add_page_to_order(order: wls_models.Order, page: Page, user: User) -> None:
@@ -188,6 +194,82 @@ def test_add_to_an_open_order_is_offered_only_once_an_order_is_open(client, page
         "Add to an open order…",
     ]
     assert has_open_order_dropdown(response)
+
+
+def test_an_open_order_is_hidden_if_user_may_not_view_orders(client, page, submitter_user, superuser):
+    OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
+    client.force_login(submitter_user)
+    assert wls_models.Order.objects.filter(submitted_at__isnull=True).count() == 1
+
+    response = client.get(get_submit_url(page))
+
+    assert get_how_to_send_labels(response) == ["Send now as its own job", "Start a new order…"]
+    assert not has_open_order_dropdown(response)
+
+    # Give the user permission to view orders
+    give_user_view_order_permission(submitter_user)
+
+    response = client.get(get_submit_url(page))
+
+    assert "Add to an open order…" in get_how_to_send_labels(response)
+    offered_orders = get_open_order_labels(response)
+    assert len(offered_orders) == 1
+    assert offered_orders[0].startswith("WNP 157 — 0 pages,")
+
+
+def test_posting_an_open_order_is_refused_for_a_user_who_may_not_view_orders(client, page, submitter_user, superuser):
+    order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
+    client.force_login(submitter_user)
+
+    response = client.post(get_submit_url(page), build_submit_data(page, how_to_send_choice="existing", order=order.pk))
+
+    assert response.status_code == 200
+    assert get_component_form_errors(response)["order"] == [
+        ("Select a valid choice. That choice is not one of the available choices.")
+    ]
+    assert order.order_items.count() == 0
+    assert wls_models.Job.objects.count() == 0
+
+
+def test_a_user_who_may_not_view_orders_can_still_start_a_new_order(client, page, submitter_user):
+    client.force_login(submitter_user)
+
+    response = client.post(
+        get_submit_url(page), build_submit_data(page, how_to_send_choice="new", new_order_name="WNP 157")
+    )
+
+    assertRedirects(response, get_submission_redirect_url(page))
+    order = wls_models.Order.objects.get()
+    assert order.name == "WNP 157"
+    assert order.order_items.count() == 1
+
+
+def test_a_user_who_may_not_view_orders_can_still_start_a_new_order_for_a_subtree(client, page, submitter_user):
+    add_child_pages(page, count=3)
+    client.force_login(submitter_user)
+
+    client.post(
+        get_submit_url(page),
+        build_submit_data(page, how_to_send_choice="new", new_order_name="WNP 157", include_subtree=True),
+    )
+
+    order = wls_models.Order.objects.get()
+    assert order.order_items.count() == 4
+    assert wls_models.Job.objects.count() == 0
+
+
+def test_the_due_date_help_text_names_open_orders_only_for_a_user_who_may_view_orders(client, page, submitter_user):
+    client.force_login(submitter_user)
+    help_text_without_view_order = get_component_form(client.get(get_submit_url(page)))["due_date"].help_text
+
+    give_user_view_order_permission(submitter_user)
+    help_text_with_view_order = get_component_form(client.get(get_submit_url(page)))["due_date"].help_text
+
+    assert str(help_text_without_view_order) == "Applies to this job, or to the new order."
+    assert str(help_text_with_view_order) == (
+        "Applies to this job, or to the new order. Adding to an open order "
+        "leaves that order's due date alone. Change it on the order."
+    )
 
 
 def test_only_orders_still_open_are_offered(client, page, superuser):
@@ -560,6 +642,24 @@ def test_sending_a_subtree_now_is_refused(client, page, superuser):
     assert wls_models.Order.objects.count() == 0
 
 
+def test_sending_a_subtree_now_is_refused_with_only_a_new_order_for_a_user_who_may_not_view_orders(
+    client, page, submitter_user
+):
+    add_child_pages(page, count=1)
+    client.force_login(submitter_user)
+
+    response = client.post(get_submit_url(page), build_submit_data(page, include_subtree=True))
+
+    expected_error_text = (
+        "A subtree can not be sent right now. To send the subtree with this "
+        "page, start a new order for the page and its subtree."
+    )
+    assert expected_error_text in get_response_text(response)
+    assert "how_to_send_choice" in get_component_form_errors(response)
+    assert wls_models.Job.objects.count() == 0
+    assert wls_models.Order.objects.count() == 0
+
+
 def test_sending_now_is_allowed_when_the_suggested_order_name_is_taken_mid_edit(
     client, page, superuser, smartling_project
 ):
@@ -687,6 +787,22 @@ def test_an_order_sent_while_the_form_was_open_is_refused_with_a_choice(client, 
     assert order.order_items.count() == 0
     assert wls_models.Job.objects.count() == 0
     assert wls_models.Order.objects.count() == 1
+
+
+def test_an_order_sent_mid_edit_is_not_named_to_a_user_who_may_not_view_orders(client, page, submitter_user, superuser):
+    order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
+    client.force_login(submitter_user)
+    data = build_submit_data(page, how_to_send_choice="existing", order=order.pk)
+
+    # Someone else sends the order between this form being rendered and submitted.
+    order.submitted_at = timezone.now()
+    order.save(update_fields=["submitted_at"])
+    assert wls_models.Order.objects.filter(submitted_at__isnull=False, name="WNP 157").count() == 1
+    response = client.post(get_submit_url(page), data)
+
+    assert "WNP 157" not in get_response_text(response)
+    assert order.order_items.count() == 0
+    assert wls_models.Job.objects.count() == 0
 
 
 def test_an_order_sent_mid_edit_is_refused_while_other_orders_stay_open(client, page, superuser):

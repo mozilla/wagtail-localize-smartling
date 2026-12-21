@@ -34,16 +34,16 @@ def page(root_page):
 
 
 @pytest.fixture()
-def submitter_user(root_page):
-    """Someone who may send pages for translation but may not change an order."""
+def order_reader_user(root_page):
+    """Someone who may read orders and join one, but may not send it."""
     user = UserFactory(is_superuser=False)
     user.user_permissions.clear()
     user.user_permissions.add(
         Permission.objects.get(codename="access_admin"),
         Permission.objects.get(codename="submit_translation"),
+        Permission.objects.get(content_type__app_label="wagtail_localize_smartling", codename="view_order"),
     )
-    # Make sure the user can edit the page.
-    group = Group.objects.create(name="Smartling submit message tests")
+    group = Group.objects.create(name="Order readers")
     GroupPagePermission.objects.create(
         group=group,
         page=root_page,
@@ -105,9 +105,9 @@ def test_starting_a_new_order_says_the_page_was_added_and_links_to_the_order(cli
     assert reverse("wagtail_localize_smartling_jobs:edit", args=(order.pk,)) in content
 
 
-def test_a_user_who_cannot_send_an_order_is_told_someone_else_will_send_it(client, page, submitter_user):
-    order = OrderFactory(submitted_at=None, created_by=submitter_user, name="WNP 157")
-    client.force_login(submitter_user)
+def test_a_user_who_cannot_send_an_order_is_told_someone_else_will_send_it(client, page, order_reader_user):
+    order = OrderFactory(submitted_at=None, created_by=order_reader_user, name="WNP 157")
+    client.force_login(order_reader_user)
 
     response = client.post(
         get_submit_url(page), build_submit_data(page, how_to_send_choice="existing", order=order.pk), follow=True

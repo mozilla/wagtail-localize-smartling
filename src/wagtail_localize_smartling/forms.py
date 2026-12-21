@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING, Any, cast
 from django import forms
 from django.core.exceptions import ValidationError
 from django.db.models import Count
+from django.utils.text import format_lazy
 from django.utils.timesince import timesince
 from django.utils.translation import gettext, ngettext
 from django.utils.translation import gettext_lazy as _
@@ -52,6 +53,8 @@ class JobForm(WagtailAdminModelForm):
         from .models import Order
 
         super().__init__(*args, **kwargs)
+        self.user = user
+        self.user_can_view_orders = user.has_perm("wagtail_localize_smartling.view_order")
         self.descendant_count = (
             source_object_instance.get_descendants().count() if isinstance(source_object_instance, Page) else 0
         )
@@ -73,13 +76,20 @@ class JobForm(WagtailAdminModelForm):
                 self.fields["new_order_name"].help_text = _("Leave this empty to name the order '%(name)s'.") % {
                     "name": suggested_order_name
                 }
-        self.fields["due_date"].help_text = _(
-            "Applies to this job, or to the new order. Adding to an open order "
-            "leaves that order's due date alone. Change it on the order."
-        )
-        self.user = user
+        due_date_help_text = _("Applies to this job, or to the new order.")
+        if self.user_can_view_orders:
+            due_date_help_text = format_lazy(
+                "{} {}",
+                due_date_help_text,
+                _("Adding to an open order leaves that order's due date alone. Change it on the order."),
+            )
+        self.fields["due_date"].help_text = due_date_help_text
 
         open_orders = Order.objects.filter(submitted_at__isnull=True).annotate(page_count=Count("order_items"))
+        if not self.user_can_view_orders:
+            # Emptied rather than hidden: a posted order pk then matches no row
+            # in the field's queryset.
+            open_orders = open_orders.none()
         self.fields["order"].label = _("Open order")
         self.fields["order"].queryset = open_orders  # pyright: ignore[reportAttributeAccessIssue]
         self.fields["order"].label_from_instance = self._describe_order  # pyright: ignore[reportAttributeAccessIssue]
@@ -91,7 +101,7 @@ class JobForm(WagtailAdminModelForm):
         # Keep the option when the chosen order was sent after rendering:
         # without it, how_to_send_choice fails as an invalid choice and the
         # message naming the sent order never reaches the screen.
-        if open_orders.exists() or self.chosen_order_if_already_sent:
+        if open_orders.exists() or (self.user_can_view_orders and self.chosen_order_if_already_sent):
             how_to_send_choices.append((self.EXISTING_ORDER, _("Add to an open order…")))
         else:
             # Hide an empty dropdown
@@ -141,12 +151,11 @@ class JobForm(WagtailAdminModelForm):
         try:
             Order(name=order_name).clean()
         except ValidationError as error:
-            # A clash with an open order is the one refusal the editor can fix
-            # from this screen, so the message names the order to add to.
+            # Overridden because Order._clean_name_unique opens with "Another
+            # open order", which reads as a second order beside one being
+            # edited. This screen names a new order rather than editing one.
             if Order.objects.filter(submitted_at__isnull=True, name__iexact=order_name).exists():
-                return gettext("An order called '%(name)s' is already open. Add to it, or pick another name.") % {
-                    "name": order_name
-                }
+                return gettext("An order called '%(name)s' is already open. Pick another name.") % {"name": order_name}
 
             return error.message_dict["name"][0]
 
@@ -179,15 +188,19 @@ class JobForm(WagtailAdminModelForm):
             # wagtail-localize submits the descendants from a background task,
             # so sending now would make a separate job for every page beneath
             # this one.
-            self.add_error(
-                "how_to_send_choice",
-                _(
+            if self.user_can_view_orders:
+                advice = _(
                     "A subtree can not be sent right now. To send the subtree "
                     "with this page, either add the page and its subtree to an "
                     "open order, or start a new order for the page and its "
                     "subtree."
-                ),
-            )
+                )
+            else:
+                advice = _(
+                    "A subtree can not be sent right now. To send the subtree "
+                    "with this page, start a new order for the page and its subtree."
+                )
+            self.add_error("how_to_send_choice", advice)
             return cleaned_data
 
         # A filled-in field is refused when the chosen radio never reads it.

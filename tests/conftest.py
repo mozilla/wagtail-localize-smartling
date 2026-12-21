@@ -14,7 +14,7 @@ from django.contrib.auth.models import Group, Permission
 from django.utils import timezone
 from responses import matchers
 from wagtail.coreutils import get_supported_content_language_variant
-from wagtail.models import Locale, Page
+from wagtail.models import GroupPagePermission, Locale, Page
 from wagtail_localize.models import LocaleSynchronization
 
 from wagtail_localize_smartling.api.client import client
@@ -113,6 +113,25 @@ def editor_user():
     assert group is not None, "No group holds both submit_translation and change_order"
 
     user = UserFactory(is_superuser=False)
+    user.groups.add(group)
+    return user
+
+
+@pytest.fixture()
+def submitter_user(root_page):
+    """Someone who may send pages for translation and holds no order permission."""
+    user = UserFactory(is_superuser=False)
+    user.user_permissions.clear()
+    user.user_permissions.add(
+        Permission.objects.get(codename="access_admin"),
+        Permission.objects.get(codename="submit_translation"),
+    )
+    group = Group.objects.create(name="Page editors")
+    GroupPagePermission.objects.create(
+        group=group,
+        page=root_page,
+        permission=Permission.objects.get(codename="change_page"),
+    )
     user.groups.add(group)
     return user
 
