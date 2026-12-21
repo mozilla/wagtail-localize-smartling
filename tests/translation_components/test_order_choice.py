@@ -347,31 +347,28 @@ def test_a_name_held_only_by_a_sent_order_is_free(client, root_page, page, super
     assert wls_models.Job.objects.count() == 1
 
 
-def test_a_name_too_long_once_the_prefix_is_added_is_refused(client, page, superuser, smartling_settings):
-    smartling_settings.JOB_NAME_PREFIX = "x" * 70
+@pytest.mark.parametrize(
+    "job_name_prefix,new_order_name,expected_error",
+    [
+        ("x" * 70, "W" * 100, "Keep this to 96 characters"),
+        ("x" * 170, "WNP 157", "Ask an administrator"),
+    ],
+    ids=["the name and the prefix together are too long", "the prefix alone leaves no room for a name"],
+)
+def test_a_new_order_name_the_job_name_prefix_leaves_too_little_room_for_is_refused(
+    client, page, superuser, smartling_settings, job_name_prefix, new_order_name, expected_error
+):
+    smartling_settings.JOB_NAME_PREFIX = job_name_prefix
     client.force_login(superuser)
 
     response = client.post(
-        get_submit_url(page), build_submit_data(page, how_to_send_choice="new", new_order_name="W" * 100)
+        get_submit_url(page), build_submit_data(page, how_to_send_choice="new", new_order_name=new_order_name)
     )
 
-    assert "Keep this to 96 characters" in get_response_text(response)
+    assert expected_error in get_response_text(response)
     assert "new_order_name" in get_component_form_errors(response)
     assert wls_models.Order.objects.count() == 0
     assert wls_models.Job.objects.count() == 0
-
-
-def test_an_order_name_is_refused_when_the_job_name_prefix_leaves_no_room(client, page, superuser, smartling_settings):
-    smartling_settings.JOB_NAME_PREFIX = "x" * 170
-    client.force_login(superuser)
-
-    response = client.post(
-        get_submit_url(page), build_submit_data(page, how_to_send_choice="new", new_order_name="WNP 157")
-    )
-
-    assert "Ask an administrator" in get_response_text(response)
-    assert "new_order_name" in get_component_form_errors(response)
-    assert wls_models.Order.objects.count() == 0
 
 
 def test_a_name_over_the_length_limit_gets_only_the_length_error(client, page, superuser):
