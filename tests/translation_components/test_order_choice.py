@@ -97,6 +97,12 @@ def give_user_view_order_permission(user: User) -> None:
     )
 
 
+def give_user_change_order_permission(user: User) -> None:
+    user.user_permissions.add(
+        Permission.objects.get(content_type__app_label="wagtail_localize_smartling", codename="change_order")
+    )
+
+
 def add_page_to_order(order: wls_models.Order, page: Page, user: User) -> None:
     OrderItemFactory(order=order, translation_source=TranslationSourceFactory(source_instance=page), added_by=user)
 
@@ -196,7 +202,7 @@ def test_add_to_an_open_order_is_offered_only_once_an_order_is_open(client, page
     assert has_open_order_dropdown(response)
 
 
-def test_an_open_order_is_hidden_if_user_may_not_view_orders(client, page, submitter_user, superuser):
+def test_an_open_order_is_hidden_if_user_has_no_order_permission(client, page, submitter_user, superuser):
     OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
     client.force_login(submitter_user)
     assert wls_models.Order.objects.filter(submitted_at__isnull=True).count() == 1
@@ -217,7 +223,31 @@ def test_an_open_order_is_hidden_if_user_may_not_view_orders(client, page, submi
     assert offered_orders[0].startswith("WNP 157 — 0 pages,")
 
 
-def test_posting_an_open_order_is_refused_for_a_user_who_may_not_view_orders(client, page, submitter_user, superuser):
+def test_an_open_order_is_offered_to_a_user_who_may_only_change_orders(client, page, submitter_user, superuser):
+    OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
+    give_user_change_order_permission(submitter_user)
+    client.force_login(submitter_user)
+
+    response = client.get(get_submit_url(page))
+
+    assert "Add to an open order…" in get_how_to_send_labels(response)
+    assert get_open_order_labels(response)[0].startswith("WNP 157 — 0 pages,")
+
+
+def test_posting_an_open_order_is_accepted_from_a_user_who_may_only_change_orders(
+    client, page, submitter_user, superuser
+):
+    order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
+    give_user_change_order_permission(submitter_user)
+    client.force_login(submitter_user)
+
+    response = client.post(get_submit_url(page), build_submit_data(page, how_to_send_choice="existing", order=order.pk))
+
+    assert response.status_code == 302
+    assert order.order_items.count() == 1
+
+
+def test_posting_an_open_order_is_refused_for_a_user_with_no_order_permission(client, page, submitter_user, superuser):
     order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
     client.force_login(submitter_user)
 
@@ -231,7 +261,7 @@ def test_posting_an_open_order_is_refused_for_a_user_who_may_not_view_orders(cli
     assert wls_models.Job.objects.count() == 0
 
 
-def test_a_user_who_may_not_view_orders_can_still_start_a_new_order(client, page, submitter_user):
+def test_a_user_with_no_order_permission_can_still_start_a_new_order(client, page, submitter_user):
     client.force_login(submitter_user)
 
     response = client.post(
@@ -244,7 +274,7 @@ def test_a_user_who_may_not_view_orders_can_still_start_a_new_order(client, page
     assert order.order_items.count() == 1
 
 
-def test_a_user_who_may_not_view_orders_can_still_start_a_new_order_for_a_subtree(client, page, submitter_user):
+def test_a_user_with_no_order_permission_can_still_start_a_new_order_for_a_subtree(client, page, submitter_user):
     add_child_pages(page, count=3)
     client.force_login(submitter_user)
 
@@ -258,15 +288,15 @@ def test_a_user_who_may_not_view_orders_can_still_start_a_new_order_for_a_subtre
     assert wls_models.Job.objects.count() == 0
 
 
-def test_the_due_date_help_text_names_open_orders_only_for_a_user_who_may_view_orders(client, page, submitter_user):
+def test_the_due_date_help_text_names_open_orders_only_for_a_user_who_may_see_them(client, page, submitter_user):
     client.force_login(submitter_user)
-    help_text_without_view_order = get_component_form(client.get(get_submit_url(page)))["due_date"].help_text
+    help_text_with_no_order_permission = get_component_form(client.get(get_submit_url(page)))["due_date"].help_text
 
     give_user_view_order_permission(submitter_user)
-    help_text_with_view_order = get_component_form(client.get(get_submit_url(page)))["due_date"].help_text
+    help_text_once_orders_are_visible = get_component_form(client.get(get_submit_url(page)))["due_date"].help_text
 
-    assert str(help_text_without_view_order) == "Applies to this job, or to the new order."
-    assert str(help_text_with_view_order) == (
+    assert str(help_text_with_no_order_permission) == "Applies to this job, or to the new order."
+    assert str(help_text_once_orders_are_visible) == (
         "Applies to this job, or to the new order. Adding to an open order "
         "leaves that order's due date alone. Change it on the order."
     )
@@ -642,7 +672,7 @@ def test_sending_a_subtree_now_is_refused(client, page, superuser):
     assert wls_models.Order.objects.count() == 0
 
 
-def test_sending_a_subtree_now_is_refused_with_only_a_new_order_for_a_user_who_may_not_view_orders(
+def test_sending_a_subtree_now_is_refused_with_only_a_new_order_for_a_user_with_no_order_permission(
     client, page, submitter_user
 ):
     add_child_pages(page, count=1)
@@ -789,7 +819,9 @@ def test_an_order_sent_while_the_form_was_open_is_refused_with_a_choice(client, 
     assert wls_models.Order.objects.count() == 1
 
 
-def test_an_order_sent_mid_edit_is_not_named_to_a_user_who_may_not_view_orders(client, page, submitter_user, superuser):
+def test_an_order_sent_mid_edit_is_not_named_to_a_user_with_no_order_permission(
+    client, page, submitter_user, superuser
+):
     order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
     client.force_login(submitter_user)
     data = build_submit_data(page, how_to_send_choice="existing", order=order.pk)

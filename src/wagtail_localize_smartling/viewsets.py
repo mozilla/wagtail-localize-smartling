@@ -22,7 +22,6 @@ from wagtail.admin.ui.tables import Column, DateColumn, TitleColumn, UserColumn
 from wagtail.admin.views import generic
 from wagtail.admin.viewsets.model import ModelViewSet
 from wagtail.admin.widgets import BooleanRadioSelect
-from wagtail.permission_policies import ModelPermissionPolicy
 
 from .models import (
     ORDER_STATES_NEEDING_ATTENTION,
@@ -34,6 +33,7 @@ from .models import (
 )
 from .page_locale_table import build_coverage_table
 from .panels import OrderPagesPanel
+from .permissions import order_permission_policy
 from .send_history import build_send_history
 
 
@@ -79,25 +79,6 @@ class OrderReportFilterSet(WagtailFilterSet):
             return queryset.filter(annotated_state__in=ORDER_STATES_NEEDING_ATTENTION)
 
         return queryset.exclude(annotated_state__in=ORDER_STATES_NEEDING_ATTENTION)
-
-
-class OrderPermissionPolicy(ModelPermissionPolicy):
-    def user_has_permission(self, user, action):
-        # An order is opened by adding a page to it from that page's own submit
-        # form. The UI here does not offer a way to add an Order, since the user
-        # is not given the ability to add pages to it.
-        if action == "add":
-            return False
-
-        return super().user_has_permission(user, action)
-
-    def user_has_permission_for_instance(self, user, action, instance):
-        # A sent order is the record of what went to Smartling, so there is
-        # nothing left to edit and nothing to remove.
-        if action in {"change", "delete"} and not instance.is_draft:
-            return False
-
-        return super().user_has_permission_for_instance(user, action, instance)
 
 
 class OrderIndexView(generic.IndexView):
@@ -361,7 +342,7 @@ class OrderViewSet(ModelViewSet):
     # class attribute here fails type checking.
     @cached_property
     def permission_policy(self):
-        return OrderPermissionPolicy(self.model)
+        return order_permission_policy
 
     @cached_property
     def url_namespace(self):  # pyright: ignore[reportIncompatibleVariableOverride]

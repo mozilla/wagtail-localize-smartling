@@ -49,12 +49,14 @@ class JobForm(WagtailAdminModelForm):
     }
 
     def __init__(self, *args, user, source_object_instance=None, **kwargs):
-        # Imported here because models.py imports this module.
+        # Imported here because models.py imports this module, and
+        # permissions.py imports models.py.
         from .models import Order
+        from .permissions import user_may_see_orders
 
         super().__init__(*args, **kwargs)
         self.user = user
-        self.user_can_view_orders = user.has_perm("wagtail_localize_smartling.view_order")
+        self.user_may_see_orders = user_may_see_orders(user)
         self.descendant_count = (
             source_object_instance.get_descendants().count() if isinstance(source_object_instance, Page) else 0
         )
@@ -77,7 +79,7 @@ class JobForm(WagtailAdminModelForm):
                     "name": suggested_order_name
                 }
         due_date_help_text = _("Applies to this job, or to the new order.")
-        if self.user_can_view_orders:
+        if self.user_may_see_orders:
             due_date_help_text = format_lazy(
                 "{} {}",
                 due_date_help_text,
@@ -86,7 +88,7 @@ class JobForm(WagtailAdminModelForm):
         self.fields["due_date"].help_text = due_date_help_text
 
         open_orders = Order.objects.filter(submitted_at__isnull=True).annotate(page_count=Count("order_items"))
-        if not self.user_can_view_orders:
+        if not self.user_may_see_orders:
             # Emptied rather than hidden: a posted order pk then matches no row
             # in the field's queryset.
             open_orders = open_orders.none()
@@ -101,7 +103,7 @@ class JobForm(WagtailAdminModelForm):
         # Keep the option when the chosen order was sent after rendering:
         # without it, how_to_send_choice fails as an invalid choice and the
         # message naming the sent order never reaches the screen.
-        if open_orders.exists() or (self.user_can_view_orders and self.chosen_order_if_already_sent):
+        if open_orders.exists() or (self.user_may_see_orders and self.chosen_order_if_already_sent):
             how_to_send_choices.append((self.EXISTING_ORDER, _("Add to an open order…")))
         else:
             # Hide an empty dropdown
@@ -188,7 +190,7 @@ class JobForm(WagtailAdminModelForm):
             # wagtail-localize submits the descendants from a background task,
             # so sending now would make a separate job for every page beneath
             # this one.
-            if self.user_can_view_orders:
+            if self.user_may_see_orders:
                 advice = _(
                     "A subtree can not be sent right now. To send the subtree "
                     "with this page, either add the page and its subtree to an "

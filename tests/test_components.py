@@ -93,6 +93,17 @@ def user_order_viewer():
     return user
 
 
+@pytest.fixture()
+def user_order_changer():
+    """Someone who may change an order without holding permission to view one."""
+    user = UserFactory(is_superuser=False)
+    user.user_permissions.add(Permission.objects.get(codename="access_admin"))
+    user.user_permissions.add(
+        Permission.objects.get(content_type__app_label="wagtail_localize_smartling", codename="change_order")
+    )
+    return user
+
+
 def first_order_link(client, user) -> str:
     panel = dashboard_panel(client, user)
     assert panel is not None, "The panel is not on the dashboard at all"
@@ -209,11 +220,28 @@ def test_the_panel_is_absent_when_there_is_nothing_to_do(client, root_page, supe
     assert_panel_absent(dashboard_panel(client, superuser))
 
 
-def test_the_panel_is_hidden_from_a_user_without_view_order(client, root_page, regular_user, superuser):
+def test_the_panel_is_hidden_from_a_user_with_no_order_permission(client, root_page, regular_user, superuser):
     order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
     _add_page_to_order(order, root_page, superuser)
+    assert not regular_user.has_perm("wagtail_localize_smartling.view_order")
+    assert not regular_user.has_perm("wagtail_localize_smartling.change_order")
 
     assert_panel_absent(dashboard_panel(client, regular_user))
+
+
+def test_the_panel_is_shown_to_a_user_who_may_only_change_orders(client, root_page, user_order_changer, superuser):
+    order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
+    _add_page_to_order(order, root_page, superuser)
+    assert user_order_changer.has_perm("wagtail_localize_smartling.change_order")
+    assert not user_order_changer.has_perm("wagtail_localize_smartling.view_order")
+
+    panel = dashboard_panel(client, user_order_changer)
+
+    assert_groups_shown(panel, PANEL_OPEN_ORDERS)
+    assert "WNP 157" in panel_text(panel)
+    assert first_order_link(client, user_order_changer) == reverse(
+        "wagtail_localize_smartling_jobs:edit", args=(order.pk,)
+    )
 
 
 def test_an_open_order_links_to_its_edit_screen_for_someone_who_can_change_it(client, root_page, superuser):

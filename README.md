@@ -319,8 +319,14 @@ goes to Smartling and when:
   each order holds.
 - `wagtail_localize_smartling.change_order` — edit an order and send it to
   Smartling. An order that has already been sent can no longer be changed.
+  Holding it also shows everything `view_order` shows.
 - `wagtail_localize_smartling.delete_order` — discard an order that has not
   been sent.
+
+Either `view_order` or `change_order` lets someone see the open orders: on the
+dashboard panel, and in the submit-for-translation form's "Add to an open
+order…" option. Without one, that form offers only "Send now as its own job"
+and "Start a new order…".
 
 Django also creates `wagtail_localize_smartling.add_order`. Granting it does
 nothing. An order is opened from the submit-for-translation form of the first
@@ -338,6 +344,7 @@ plugin asks how the content should reach Smartling:
 - **Start a new order…** — it is held in a new order, under a name you give.
   Nothing reaches Smartling until someone sends the order.
 - **Add to an open order…** — it joins an order someone has already opened.
+  This option needs `view_order` or `change_order`.
 
 An order holds pages until they are sent together, which keeps related content
 in one job and lets someone review the batch first. A page submitted together
@@ -348,8 +355,8 @@ Orders are listed under "Smartling orders" in the admin menu. Open one to see
 what it holds, set its due date and notes, and send it.
 
 ### Wagtail dashboard
-The Wagtail dashboard now also shows a panel for anyone with `view_order`.
-It lists:
+The Wagtail dashboard now also shows a panel for anyone holding `view_order`
+or `change_order`. It lists:
 
 - **Open orders** — not sent yet. They link to the order's edit screen, or to
   its read-only screen for someone without `change_order`.

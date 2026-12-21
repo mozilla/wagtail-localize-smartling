@@ -10,6 +10,7 @@ from wagtail.admin.staticfiles import versioned_static
 from wagtail.admin.ui.components import Component
 
 from .models import LandedTranslationTask, Order
+from .permissions import order_permission_policy
 
 
 class SmartlingDashboardPanel(Component):
@@ -85,7 +86,7 @@ class OpenOrdersPanel(SmartlingDashboardPanel):
             # An order nobody may edit still opens, read-only, on its own screen.
             "open_order_url_name": (
                 "wagtail_localize_smartling_jobs:edit"
-                if self.user is not None and self.user.has_perm("wagtail_localize_smartling.change_order")
+                if self.user is not None and order_permission_policy.user_has_permission(self.user, "change")
                 else "wagtail_localize_smartling_jobs:inspect"
             ),
         }
