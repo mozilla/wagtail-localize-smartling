@@ -5,12 +5,24 @@ if TYPE_CHECKING:
     from laces.typing import RenderContext
 
 from django.db.models import Count, Subquery
+from django.forms import Media
+from wagtail.admin.staticfiles import versioned_static
 from wagtail.admin.ui.components import Component
 
 from .models import LandedTranslationTask, Order
 
 
-class LandedTranslationsPanel(Component):
+class SmartlingDashboardPanel(Component):
+    """Carries the stylesheet the Smartling dashboard panels share."""
+
+    @property
+    def media(self):
+        # A `class Media` body would resolve the path at import time, before
+        # collectstatic has run.
+        return Media(css={"all": [versioned_static("wagtail_localize_smartling/css/dashboard-panels.css")]})
+
+
+class LandedTranslationsPanel(SmartlingDashboardPanel):
     order = 150
     template_name = "wagtail_localize_smartling/admin/components/_landed_translation_task_panel.html"
 
@@ -30,7 +42,7 @@ class LandedTranslationsPanel(Component):
         return context
 
 
-class OpenOrdersPanel(Component):
+class OpenOrdersPanel(SmartlingDashboardPanel):
     """Orders nobody has sent yet, and sends that did not finish."""
 
     order = 160

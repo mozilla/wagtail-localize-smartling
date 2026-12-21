@@ -54,7 +54,7 @@ def dashboard_panel(client, user):
     """The orders panel on the dashboard, or None when it is not shown."""
     client.force_login(user)
     content = client.get(reverse("wagtailadmin_home")).content.decode()
-    return BeautifulSoup(content, "html.parser").select_one("#smartling-orders")
+    return BeautifulSoup(content, "html.parser").select_one("#smartling-orders-section")
 
 
 def panel_text(panel) -> str:
@@ -72,7 +72,7 @@ def assert_groups_shown(panel, *headings):
 
 
 def assert_panel_absent(panel):
-    """Nothing needs a person, so the dashboard carries no panel."""
+    """Nothing needs attention, so the dashboard carries no panel."""
     assert panel is None, f"The panel is on the dashboard: {panel_text(panel)}"
 
 
@@ -142,6 +142,29 @@ def test_the_panel_lists_open_orders_with_their_age_and_size(client, root_page, 
     assert "1 page" in content
     assert "1 pages" not in content
     assert "opened" in content.lower()
+
+
+def test_the_panel_is_drawn_as_a_wagtail_dashboard_card(client, superuser):
+    OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
+    client.force_login(superuser)
+
+    soup = BeautifulSoup(client.get(reverse("wagtailadmin_home")).content.decode(), "html.parser")
+    panel = soup.select_one("#smartling-orders-section")
+
+    assert panel is not None, "The panel is not on the dashboard at all"
+    assert "w-panel--dashboard" in panel["class"]
+    assert "smartling-dashboard-panel" in panel["class"]
+    # The dashboard modifier pads the header only, so the panel brings its own stylesheet.
+    assert soup.select_one('link[href*="dashboard-panels.css"]') is not None
+
+
+def test_the_panel_heading_says_the_orders_need_attention(client, superuser):
+    OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
+
+    panel = dashboard_panel(client, superuser)
+
+    assert panel is not None, "The panel is not on the dashboard at all"
+    assert panel.select_one(".w-panel__heading").get_text(strip=True) == "Smartling orders needing attention"
 
 
 def test_the_panel_lists_an_order_whose_submission_failed(client, root_page, superuser):
