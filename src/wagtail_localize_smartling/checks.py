@@ -6,7 +6,7 @@ from django.core.exceptions import ImproperlyConfigured
 
 from .models import Order
 from .settings import settings as smartling_settings
-from .utils import LONGEST_RESEND_SUFFIX_LENGTH, max_job_name_length, max_order_name_length
+from .utils import LONGEST_RESEND_SUFFIX_LENGTH, get_max_job_name_length, get_max_order_name_length
 
 
 @register()
@@ -30,12 +30,12 @@ def smartling_settings_check(app_configs, **kwargs):
 
 
 def _job_name_prefix_messages():
-    usable_length = max_order_name_length()
+    usable_length = get_max_order_name_length()
     order_name_length = cast(int, Order._meta.get_field("name").max_length)  # pyright: ignore[reportAttributeAccessIssue]
     if usable_length >= order_name_length:
         return []
 
-    job_name_length = max_job_name_length()
+    job_name_length = get_max_job_name_length()
     prefix_length = len(smartling_settings.JOB_NAME_PREFIX or "")
 
     longest_usable_prefix_length = job_name_length - order_name_length - LONGEST_RESEND_SUFFIX_LENGTH - 1

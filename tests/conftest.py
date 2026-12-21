@@ -1,5 +1,6 @@
 import dataclasses
 import json
+import logging
 
 from io import BytesIO
 from pathlib import Path
@@ -13,7 +14,7 @@ from django.contrib.auth.models import Group, Permission
 from django.utils import timezone
 from responses import matchers
 from wagtail.coreutils import get_supported_content_language_variant
-from wagtail.models import Locale, Page
+from wagtail.models import GroupPagePermission, Locale, Page
 from wagtail_localize.models import LocaleSynchronization
 
 from wagtail_localize_smartling.api.client import client
@@ -53,6 +54,23 @@ def locales(settings):
         LocaleSynchronization.objects.create(locale=locale, sync_from=default_locale)
 
     return locales
+
+
+@pytest.fixture()
+def smartling_logs(caplog):
+    """
+    This library's log records, for a test that asserts on them.
+
+    Its logger does not propagate, so pytest's handler on the root logger
+    would otherwise see nothing.
+    """
+    smartling_logger = logging.getLogger("wagtail_localize_smartling")
+    propagated_before = smartling_logger.propagate
+    smartling_logger.propagate = True
+    try:
+        yield caplog
+    finally:
+        smartling_logger.propagate = propagated_before
 
 
 @pytest.fixture()
@@ -100,6 +118,25 @@ def editor_user():
 
 
 @pytest.fixture()
+def submitter_user(root_page):
+    """Someone who may send pages for translation and holds no order permission."""
+    user = UserFactory(is_superuser=False)
+    user.user_permissions.clear()
+    user.user_permissions.add(
+        Permission.objects.get(codename="access_admin"),
+        Permission.objects.get(codename="submit_translation"),
+    )
+    group = Group.objects.create(name="Page editors")
+    GroupPagePermission.objects.create(
+        group=group,
+        page=root_page,
+        permission=Permission.objects.get(codename="change_page"),
+    )
+    user.groups.add(group)
+    return user
+
+
+@pytest.fixture()
 def smartling_reporter():
     user = UserFactory(is_superuser=False)
     user.user_permissions.add(Permission.objects.get(codename="access_admin"))
@@ -107,10 +144,6 @@ def smartling_reporter():
         Permission.objects.get(content_type__app_label="wagtail_localize_smartling", codename="view_job")
     )
     return user
-
-
-# Tells a specific Smartling error apart from "the test did not care".
-UNSPECIFIED = object()
 
 
 @pytest.fixture()
@@ -309,14 +342,25 @@ def smartling_create_batch_for_job__error_response(responses, settings, smartlin
     )
 
 
+# Tells "no updated date given" apart from an explicit None, which leaves the
+# date out of the response.
+UPDATED_DATE_NOT_GIVEN = object()
+
+
 @pytest.fixture()
 def smartling_get_batch_status(responses, settings, smartling_auth):
     # Mock API request for reading a batch's status and its per-file items
     project_id = settings.WAGTAIL_LOCALIZE_SMARTLING["PROJECT_ID"]
 
-    def register_batch_status(*, batch_uid, status, files=None, updated_date=UNSPECIFIED):
+    def add_batch_status_response(
+        *,
+        batch_uid: str,
+        status: str,
+        files: list[dict] | None = None,
+        updated_date=UPDATED_DATE_NOT_GIVEN,
+    ) -> None:
         # A batch that changed just now is the ordinary case.
-        if updated_date is UNSPECIFIED:
+        if updated_date is UPDATED_DATE_NOT_GIVEN:
             updated_date = timezone.now()
         data = {"status": status}
         if files is not None:
@@ -329,7 +373,7 @@ def smartling_get_batch_status(responses, settings, smartling_auth):
             body=json.dumps({"response": {"code": "SUCCESS", "data": data}}),
         )
 
-    return register_batch_status
+    return add_batch_status_response
 
 
 @pytest.fixture()
@@ -337,7 +381,7 @@ def smartling_get_batch_status__not_found(responses, settings, smartling_auth):
     # Mock API request for a batch Smartling no longer has
     project_id = settings.WAGTAIL_LOCALIZE_SMARTLING["PROJECT_ID"]
 
-    def register_missing_batch(*, batch_uid):
+    def add_missing_batch_response(*, batch_uid: str) -> None:
         responses.add(
             method="GET",
             url=f"https://api.smartling.com/job-batches-api/v2/projects/{quote(project_id)}/batches/{batch_uid}",
@@ -357,7 +401,7 @@ def smartling_get_batch_status__not_found(responses, settings, smartling_auth):
             status=404,
         )
 
-    return register_missing_batch
+    return add_missing_batch_response
 
 
 @pytest.fixture()

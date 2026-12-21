@@ -409,7 +409,7 @@ def test_a_batch_status_says_when_the_batch_last_changed(
     smartling_job: "Job",
     smartling_get_batch_status,
 ):
-    """A batch that stops changing is how a stuck push is told from a slow one."""
+    """The stall check compares updatedDate against now, so it must arrive as a datetime."""
     last_changed = datetime(2026, 1, 15, 10, 0, tzinfo=UTC)
     smartling_get_batch_status(batch_uid="test-batch-uid", status="EXECUTING", updated_date=last_changed)
 
@@ -429,7 +429,7 @@ def test_a_batch_that_does_not_say_when_it_changed_is_still_readable(
     assert batch["updatedDate"] is None
 
 
-def test_a_batch_that_has_no_files_yet_reads_as_a_batch_with_no_files(
+def test_a_batch_status_that_omits_its_files_reads_as_no_files(
     smartling_job: "Job",
     smartling_get_batch_status,
 ):
@@ -461,6 +461,34 @@ def test_a_batch_item_whose_errors_are_not_a_string_is_still_readable(
 
     assert batch["files"][0]["status"] == "FAILED"
     assert batch["files"][0]["errors"] == [{"key": "file.parse.error", "message": "could not parse"}]
+
+
+def test_a_batch_item_in_a_status_this_code_does_not_list_is_still_readable(
+    smartling_job: "Job",
+    smartling_get_batch_status,
+):
+    """A status Smartling adds later reaches the sync, which waits for it instead of failing."""
+    smartling_get_batch_status(
+        batch_uid="test-batch-uid",
+        status="ADDING_FILES",
+        files=[{"fileUri": "job_1_ts_1.po", "status": "A_STATUS_SMARTLING_ADDED_LATER", "errors": ""}],
+    )
+
+    batch = client.get_batch_status(job=smartling_job, batch_uid="test-batch-uid")
+
+    assert batch["files"][0]["status"] == "A_STATUS_SMARTLING_ADDED_LATER"
+
+
+def test_a_batch_in_a_status_this_code_does_not_list_is_still_readable(
+    smartling_job: "Job",
+    smartling_get_batch_status,
+):
+    """A status Smartling adds later reaches the sync, which keeps sending files to the batch."""
+    smartling_get_batch_status(batch_uid="test-batch-uid", status="A_STATUS_SMARTLING_ADDED_LATER", files=[])
+
+    batch = client.get_batch_status(job=smartling_job, batch_uid="test-batch-uid")
+
+    assert batch["status"] == "A_STATUS_SMARTLING_ADDED_LATER"
 
 
 def test_file_uri_is_per_file_not_per_job(root_page):

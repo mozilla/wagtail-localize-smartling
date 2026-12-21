@@ -5,7 +5,7 @@ import uuid
 from collections.abc import Iterable
 from datetime import datetime
 from functools import lru_cache
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from django.conf import settings
 from django.contrib.auth.models import AbstractBaseUser
@@ -52,10 +52,10 @@ from .settings import settings as smartling_settings
 from .sync import sync_job
 from .utils import (
     compute_content_hash,
+    get_max_job_name_length,
+    get_max_order_name_length,
+    get_prefixed_job_name,
     get_snippet_admin_url,
-    max_job_name_length,
-    max_order_name_length,
-    prefixed_job_name,
 )
 
 
@@ -219,8 +219,8 @@ class OrderState(models.TextChoices):
     CANCELLED = "cancelled", _("Cancelled")
 
 
-# The states that say an order's last send produced nothing: the
-# job was cancelled or deleted at Smartling, or gave up before it got there.
+# The states where the latest send stalled: it was cancelled or deleted at
+# Smartling, or was blocked on its way out.
 ORDER_STATES_NEEDING_ATTENTION = (OrderState.FAILED, OrderState.CANCELLED)
 
 
@@ -252,6 +252,14 @@ def get_order_state_case() -> Case:
 
 class NothingToTranslateError(ValueError):
     """An order whose every page is left out of the send, so no job is made."""
+
+
+class OrderAlreadySubmitted(Exception):
+    """Raised when an order that has been sent is asked to be edited or sent again."""
+
+    def __init__(self, order: "Order"):
+        super().__init__(f"Order {order.pk} has been submitted")
+        self.order = order
 
 
 class Order(models.Model):
@@ -347,7 +355,7 @@ class Order(models.Model):
         self._clean_fields_sent_to_smartling()
 
     def _clean_name_length(self) -> None:
-        longest_allowed_length = max_order_name_length()
+        longest_allowed_length = get_max_order_name_length()
         # An absent name is the field's own error to report.
         if not self.name or len(self.name) <= longest_allowed_length:
             return
@@ -385,7 +393,7 @@ class Order(models.Model):
         # Covers the orders already sent, too: sending one leaves a job behind
         # under the name it was sent as. Not narrowed to one Smartling project,
         # because naming the current one costs an API call.
-        job_name = prefixed_job_name(self.name)
+        job_name = get_prefixed_job_name(self.name)
         if Job.name_is_taken(job_name):
             raise ValidationError(
                 {"name": _("A Smartling job is already called '%(name)s'. Pick another name.") % {"name": job_name}}
@@ -510,11 +518,11 @@ class Order(models.Model):
         Smartling rejects a duplicate job name, so a resend cannot reuse the
         first one, nor one that another order has been named after.
         """
-        # Stops where max_order_name_length() stops reserving room: an order
+        # Stops where get_max_order_name_length() stops reserving room: an order
         # name is measured against a two-digit suffix and no more.
         for send_number in range(self.jobs.count() + 1, 100):
             name = self.name if send_number == 1 else f"{self.name}-{send_number}"
-            job_name = prefixed_job_name(name)
+            job_name = get_prefixed_job_name(name)
             if not Job.name_is_taken(job_name):
                 return job_name
 
@@ -562,35 +570,63 @@ class Order(models.Model):
         job_name: str | None = None,
         items: "Iterable[OrderItem] | None" = None,
         translations: Iterable[Translation] | None = None,
+        require_draft: bool = False,
     ) -> "Job":
-        """Create the one Smartling job that carries every page of this order."""
+        """
+        Create the one Smartling job that carries every page of this order.
+
+        With require_draft, an order that another request has already sent
+        raises OrderAlreadySubmitted instead of being sent a second time. The
+        resend path leaves it off: resending a sent order is what it is for.
+        """
         # A due date that has already passed reaches translators as overdue on
         # arrival, which is worse than none.
         due_date = self.due_date if self.due_date and self.due_date >= timezone.now() else None
         self.dropped_due_date = self.due_date if due_date is None else None
 
-        order_items_to_send, self.dropped_order_items = self.get_order_items_to_send(
-            items=items, translations=translations
-        )
-
-        if not order_items_to_send:
-            raise NothingToTranslateError(f"Order {self.pk} has no pages to translate")
-
-        job_name = job_name or self.suggested_job_name()
-        # Checked here as well as in clean(), because the prefix can grow
-        # between the day an order is named and the day it is sent.
-        if len(job_name) > max_job_name_length():
-            raise ValueError(
-                f"Job name '{job_name}' is longer than the {max_job_name_length()} characters Smartling allows"
-            )
-        # Checked here as well as in clean(), because a name free when the
-        # order was named can be taken by the time it is sent.
-        if Job.name_is_taken(job_name):
-            raise ValueError(f"A Smartling job is already called '{job_name}'")
+        # Fetched before the lock below, because the first call in a process
+        # asks Smartling for the project over HTTP and saves what it gets back.
+        project = Project.get_current()
 
         with transaction.atomic():
+            try:
+                # Locked first and read from the lock, so that no page can join
+                # the order between the read of its contents and the write that
+                # marks it sent.
+                self.submitted_at = (
+                    Order.objects.select_for_update().values_list("submitted_at", flat=True).get(pk=self.pk)
+                )
+            except Order.DoesNotExist as order_deleted_mid_send:
+                # Translated so that a deleted order still reaches each
+                # caller's own wording for NothingToTranslateError.
+                raise NothingToTranslateError(f"Order {self.pk} no longer exists") from order_deleted_mid_send
+
+            if require_draft and not self.is_draft:
+                raise OrderAlreadySubmitted(self)
+
+            order_items_to_send, self.dropped_order_items = self.get_order_items_to_send(
+                items=items, translations=translations
+            )
+
+            if not order_items_to_send:
+                raise NothingToTranslateError(f"Order {self.pk} has no pages to translate")
+
+            # Named under the lock because suggested_job_name() numbers the
+            # send from self.jobs.count(), which a concurrent send moves.
+            job_name = job_name or self.suggested_job_name()
+            # Checked here as well as in clean(), because the prefix can grow
+            # between the day an order is named and the day it is sent.
+            if len(job_name) > get_max_job_name_length():
+                raise ValueError(
+                    f"Job name '{job_name}' is longer than the {get_max_job_name_length()} characters Smartling allows"
+                )
+            # Checked here as well as in clean(), because a name free when the
+            # order was named can be taken by the time it is sent.
+            if Job.name_is_taken(job_name):
+                raise ValueError(f"A Smartling job is already called '{job_name}'")
+
             job = Job.objects.create(
-                project=Project.get_current(),
+                project=project,
                 order=self,
                 user=user,
                 name=job_name,
@@ -659,6 +695,19 @@ class OrderItem(models.Model):
         return f"{self.translation_source} in {self.order}"
 
 
+class ResendScope(NamedTuple):
+    """
+    What a new job for one send would carry, and the pages it would leave behind.
+
+    The three lists are disjoint. Every page the send has not got back appears
+    in exactly one of them.
+    """
+
+    to_send_again: list[Translation]
+    still_with_translators: list[TranslationSource]
+    taken_over_by_a_later_send: list[TranslationSource]
+
+
 @register_translation_component(
     required=smartling_settings.REQUIRED,
     heading=_("Mark translation for Smartling processing"),
@@ -671,7 +720,11 @@ class Job(SyncedModel):
     Translation objects in Wagtail.
     """
 
-    RESUBMIT_SCOPE_PREFETCH = ("files", "job_translations__translation", "order__jobs__job_translations")
+    RESUBMIT_SCOPE_PREFETCH = (
+        "files",
+        "job_translations__translation__source",
+        "job_translations__translation__smartling_job_translations",
+    )
 
     # wagtail-localize fields
 
@@ -865,74 +918,70 @@ class Job(SyncedModel):
         job_files = JobFile.objects.filter(job=OuterRef("pk"))
         return Q(translation_job_uid="") | ~Q(Exists(job_files)) | Q(Exists(job_files.filter(file_uri="")))
 
-    def pending_translations(self) -> "QuerySet[Translation]":
-        """The translations this job was given that are still wanted and still missing."""
-        return Translation.objects.filter(
-            pk__in=self.job_translations.filter(imported_at__isnull=True).values("translation"),
-            enabled=True,
-        )
-
-    def pages_still_with_translators(self) -> "QuerySet[TranslationSource]":
-        if self.status in UNTRANSLATED_STATUSES:
-            return TranslationSource.objects.none()
-        return TranslationSource.objects.filter(
-            pk__in=self.files.exclude(file_uri="").values("translation_source")
-        ).filter(pk__in=self.pending_translations().values("source"))
-
-    def translations_to_send_again(self) -> "QuerySet[Translation]":
-        return self.pending_translations().exclude(source__in=self.pages_still_with_translators())
-
-    def _jobs_after_this_one(self) -> "QuerySet[Job]":
-        """The sends of this Order that came after this one."""
-        if self.order_id is None:
-            return Job.objects.none()
-        return Job.objects.filter(order=self.order_id, pk__gt=self.pk)
-
-    def pages_a_later_send_carries(self) -> "QuerySet[TranslationSource]":
-        """The pages a later send of this Order has since taken on."""
-        return TranslationSource.objects.filter(
-            pk__in=JobTranslation.objects.filter(job__in=self._jobs_after_this_one()).values("translation__source")
-        )
-
-    def translations_a_new_job_must_carry(self) -> list[Translation]:
+    def get_resend_scope(self) -> ResendScope:
         """
-        What is outstanding on this send and on no later one.
+        Sort what this send never got back into what a new job carries and what it does not.
 
-        A Job that successfully submitted a page and failed to send another
-        page, that was later resumitted (as a new Job) can still hold a page,
-        because the resumission Job sends only the failed page.
+        A resubmission carries only the pages that failed, so a later send
+        existing does not mean this one has nothing left.
+
+        Every row this reads is covered by RESUBMIT_SCOPE_PREFETCH, so the send
+        history, which asks this of every job it lists, costs no query per row.
         """
-        later_sends = [job for job in self.order.jobs.all() if job.pk > self.pk] if self.order_id else []
-        carried_later = {
-            job_translation.translation_id for job in later_sends for job_translation in job.job_translations.all()
-        }
-        still_with_translators = (
+        # A job that never reached translators holds no page at Smartling,
+        # whatever its files say they uploaded.
+        uploaded_pages = (
             set()
             if self.status in UNTRANSLATED_STATUSES
             else {job_file.translation_source_id for job_file in self.files.all() if job_file.file_uri}
         )
-        # Walks rows rather than filtering in the database, to take advantage of
-        # prefetches.
-        return [
-            job_translation.translation
-            for job_translation in self.job_translations.all()
-            if job_translation.imported_at is None
-            and job_translation.translation.enabled
-            and job_translation.translation.source_id not in still_with_translators
-            and job_translation.translation_id not in carried_later
-        ]
 
-    def pages_a_later_send_took_over(self) -> list[TranslationSource]:
-        sources_to_send = {
+        to_send_again: list[Translation] = []
+        still_with_translators: dict[int, TranslationSource] = {}
+        taken_over: dict[int, TranslationSource] = {}
+        for job_translation in self.job_translations.all():
+            translation = job_translation.translation
+            if job_translation.imported_at is not None or not translation.enabled:
+                continue
+            source_id = translation.source_id  # pyright: ignore[reportAttributeAccessIssue]
+            if source_id in uploaded_pages:
+                still_with_translators[source_id] = translation.source
+            # The same page can sit in two orders, so the later send that
+            # carries it need not be in this one.
+            elif any(other_send.job_id > self.pk for other_send in translation.smartling_job_translations.all()):
+                taken_over[source_id] = translation.source
+            else:
+                to_send_again.append(translation)
+
+        # A page is still sent when a later send took only some of its locales.
+        pages_being_sent = {
             translation.source_id  # pyright: ignore[reportAttributeAccessIssue]
-            for translation in self.translations_a_new_job_must_carry()
+            for translation in to_send_again
         }
-        return [source for source in self.pages_a_later_send_carries() if source.pk not in sources_to_send]
+        return ResendScope(
+            to_send_again=to_send_again,
+            still_with_translators=list(still_with_translators.values()),
+            taken_over_by_a_later_send=[
+                source for source_id, source in taken_over.items() if source_id not in pages_being_sent
+            ],
+        )
 
     @property
     def needs_a_new_job(self) -> bool:
         """Whether these translations can now only arrive via a new job."""
         return self.status in UNTRANSLATED_STATUSES or (self.sync_blocked and self.push_is_incomplete)
+
+    @property
+    def can_be_sent_again(self) -> bool:
+        """
+        Whether a new job would carry anything this send never got back.
+
+        True where the send is past rescue, belongs to an order, and still
+        holds translations no later send will deliver.
+
+        Free of queries only on a job prefetched with RESUBMIT_SCOPE_PREFETCH.
+        """
+        return self.needs_a_new_job and self.order_id is not None and bool(self.get_resend_scope().to_send_again)
 
     @classmethod
     def name_is_taken(cls, job_name: str) -> bool:
@@ -977,7 +1026,7 @@ class Job(SyncedModel):
             usedforsecurity=False,
         ).hexdigest()[:8]
 
-        return prefixed_job_name(f"{hash} #{translation_source.pk}")
+        return get_prefixed_job_name(f"{hash} #{translation_source.pk}")
 
     @staticmethod
     def get_default_reference_number(
@@ -1056,8 +1105,8 @@ class Job(SyncedModel):
         If all requested locales are already covered by existing jobs, no action is taken.
 
         When an order is given, the page joins that order instead and no job is
-        created here: the order's own job is created when it is submitted. The
-        order may be unsaved, in which case it is saved as the first page
+        created here. The order's job is created when the order is submitted.
+        The order may be unsaved, in which case it is saved as the first page
         joins it.
         """
         # TODO only submit locales that match Smartling target locales
@@ -1080,43 +1129,38 @@ class Job(SyncedModel):
                 return
 
         if order is not None and order.pk is not None:
-            # Try to find the order, but if it has already been sent, then send
-            # a new order.
-            try:
-                order.refresh_from_db(fields=["submitted_at"])
-            except Order.DoesNotExist:
-                logger.info(
-                    "Order %s is gone, sending %s as its own job",
-                    order.pk,
-                    translation_source,
-                )
-                order = None
-
-        if order is not None and not order.is_draft:
-            logger.info(
-                "Order %s has already been submitted, sending %s as its own job",
-                order.pk,
-                translation_source,
-            )
-            order = None
+            # Checked without the lock first, because an order that has closed
+            # sends this page as its own job, and that path calls Smartling to
+            # add locales to a job it finds.
+            order = _reload_open_order(order, translation_source)
 
         if order is not None:
             if order.pk is None:
-                # Saved here, not by the form that builds it, because the form
-                # does not have enough information about what the order has.
+                # The form leaves a new order unsaved, because it cannot tell
+                # whether a page will join. Nobody else can reach it yet, so
+                # there is nothing to lock.
                 order.save()
-            # If order is passed, then the page joins the order, and
-            # nothing is sent to Smartling until the order itself is.
-            order_item, _ = OrderItem.objects.get_or_create(
-                order=order,
-                translation_source=translation_source,
-                defaults={"added_by": user},
-            )
-            # Added to rather than replaced: the same page can be put in an
-            # order twice, for different locales each time.
-            order_item.translations.add(*translations_list)
-            order.contributors.add(user)
-            return
+
+            # A transaction of this path's own, because select_for_update()
+            # raises outside one on PostgreSQL and this entry point is public.
+            with transaction.atomic():
+                # Read again, this time holding the row until the outermost
+                # transaction commits, so a send starting now cannot read the
+                # order's contents before the item below is written.
+                order = _reload_open_order(order, translation_source, lock_the_row=True)
+
+                if order is not None:
+                    # Nothing is sent to Smartling until the order itself is.
+                    order_item, _ = OrderItem.objects.get_or_create(
+                        order=order,
+                        translation_source=translation_source,
+                        defaults={"added_by": user},
+                    )
+                    # Added to rather than replaced: the same page can be put in
+                    # an order twice, for different locales each time.
+                    order_item.translations.add(*translations_list)
+                    order.contributors.add(user)
+                    return
 
         project = Project.get_current()
         content_hash = compute_content_hash(translation_source.export_po())
@@ -1245,6 +1289,35 @@ class JobFile(models.Model):
 
     def __str__(self):
         return self.file_uri or f"file for source {self.translation_source_id}"
+
+
+def _reload_open_order(
+    order: Order,
+    translation_source: TranslationSource,
+    *,
+    lock_the_row: bool = False,
+) -> Order | None:
+    """
+    Read the order's submitted_at again, and answer with the order itself
+    while it is still taking pages, or None once it has been sent or deleted.
+
+    Both outcomes warn: the caller then sends the page to Smartling as its own
+    job, which costs money nobody asked to spend.
+
+    With lock_the_row the order is held until the outermost transaction commits.
+    """
+    orders = Order.objects.select_for_update() if lock_the_row else Order.objects.all()
+    try:
+        order.submitted_at = orders.values_list("submitted_at", flat=True).get(pk=order.pk)
+    except Order.DoesNotExist:
+        logger.warning("Order %s is gone, sending %s as its own job", order.pk, translation_source)
+        return None
+
+    if not order.is_draft:
+        logger.warning("Order %s has already been submitted, sending %s as its own job", order.pk, translation_source)
+        return None
+
+    return order
 
 
 def _add_locales_to_existing_job(

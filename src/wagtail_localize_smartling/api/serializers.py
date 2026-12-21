@@ -279,8 +279,7 @@ class CreateBatchResponseSerializer(ResponseSerializer):
 class BatchItemSerializer(serializers.Serializer):
     fileUri = serializers.CharField()
     status = serializers.CharField()
-    # Only ever shown to a human, so take any shape rather than fail a sync
-    # over a diagnostic.
+    # Accepts any JSON, so a shape this code does not expect cannot fail the sync that reports it.
     errors = serializers.JSONField(allow_null=True, default="")  # pyright: ignore[reportIncompatibleMethodOverride, reportAssignmentType, reportArgumentType]
 
 
@@ -289,8 +288,8 @@ class GetBatchStatusResponseSerializer(ResponseSerializer):
     status = serializers.CharField()
     # Smartling omits the key until the batch has a file to report on.
     files = BatchItemSerializer(many=True, default=list)
-    # Optional, so that a batch Smartling describes without one is still read
-    # rather than failing the sync it was fetched for.
+    # A batch Smartling describes without a date still reads, rather than
+    # failing the sync it was fetched for.
     updatedDate = serializers.DateTimeField(default_timezone=UTC, allow_null=True, required=False, default=None)
 
 

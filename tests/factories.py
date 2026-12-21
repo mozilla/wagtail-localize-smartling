@@ -1,4 +1,5 @@
-from typing import Any
+from collections.abc import Iterable
+from typing import Any, NamedTuple
 
 import factory
 import factory.django
@@ -159,29 +160,41 @@ class WagtailUserFactory(factory.django.DjangoModelFactory):
     is_active = True
 
 
+def add_page_to_order(order: wls_models.Order, translation_source: TranslationSource, user) -> None:
+    """Put a page in an order, for every locale the page can be translated into."""
+    order_item = wls_models.OrderItem.objects.create(order=order, translation_source=translation_source, added_by=user)
+    order_item.translations.set(
+        Translation.objects.get_or_create(source=translation_source, target_locale=locale)[0]
+        for locale in Locale.objects.exclude(pk=translation_source.locale_id)
+    )
+
+
 def submit_order_of_pages(root_page, user, *, page_count: int = 1) -> wls_models.Order:
     """An order of freshly built pages, sent to Smartling the way an editor sends it."""
     order = OrderFactory(submitted_at=None, created_by=user)
     for index in range(page_count):
         page = InfoPageFactory(parent=root_page, title=f"{order.name} page {index + 1}")
         translation_source, _ = TranslationSource.get_or_create_from_instance(page)
-        order_item = wls_models.OrderItem.objects.create(
-            order=order, translation_source=translation_source, added_by=user
-        )
-        order_item.translations.set(
-            Translation.objects.get_or_create(source=translation_source, target_locale=locale)[0]
-            for locale in Locale.objects.exclude(pk=translation_source.locale_id)
-        )
+        add_page_to_order(order, translation_source, user)
+    order.submit(user=user)
+    return order
+
+
+def submit_order_of_existing_pages(translation_sources: Iterable[TranslationSource], user) -> wls_models.Order:
+    """An order of pages that an earlier order already sent, sent to Smartling the way an editor sends it."""
+    order = OrderFactory(submitted_at=None, created_by=user)
+    for translation_source in translation_sources:
+        add_page_to_order(order, translation_source, user)
     order.submit(user=user)
     return order
 
 
 def cancel_at_smartling(job: wls_models.Job) -> None:
     """
-    Leave a job in the state a cancellation in Smartling leaves it in.
+    Put a job in the state Smartling's own cancellation leaves it in.
 
-    A cancelled job has necessarily been pushed, and the sync-date constraint
-    refuses a status without the dates and the uid that go with it.
+    A cancelled job has always been pushed, so the status constraint rejects
+    CANCELLED unless the sync dates and the job uid are set too.
     """
     now = timezone.now()
     job.status = JobStatus.CANCELLED
@@ -193,10 +206,10 @@ def cancel_at_smartling(job: wls_models.Job) -> None:
 
 def send_to_smartling(job: wls_models.Job, status: JobStatus = JobStatus.IN_PROGRESS) -> None:
     """
-    Leave a job in the state a successful push leaves it in.
+    Put a job in the state a successful push leaves it in.
 
-    The sync dates are what separates a job Smartling has from one that never
-    got there, and the status constraint refuses a status without them.
+    The sync dates tell a job Smartling has from one that never got there. The
+    status constraint rejects any sent status without those dates and the job uid.
     """
     now = timezone.now()
     job.status = status
@@ -204,3 +217,25 @@ def send_to_smartling(job: wls_models.Job, status: JobStatus = JobStatus.IN_PROG
     job.first_synced_at = job.first_synced_at or now
     job.last_synced_at = now
     job.save(update_fields=["status", "translation_job_uid", "first_synced_at", "last_synced_at"])
+
+
+class BlockedPush(NamedTuple):
+    """When a push is stopped halfway, it has these 2 files (1 uploaded, 1 not)."""
+
+    uploaded: wls_models.JobFile
+    stranded: wls_models.JobFile
+
+
+def block_job_mid_push(job: wls_models.Job) -> BlockedPush:
+    """Leave a job as a push that stopped between its two files."""
+    now = timezone.now()
+    job.status = JobStatus.AWAITING_AUTHORIZATION
+    job.translation_job_uid = job.translation_job_uid or f"half-pushed-job-{job.pk}"
+    job.first_synced_at = job.first_synced_at or now
+    job.last_synced_at = now
+    job.save(update_fields=["status", "translation_job_uid", "first_synced_at", "last_synced_at"])
+    uploaded, stranded = job.files.order_by("pk")
+    uploaded.file_uri = f"uploaded-{uploaded.pk}.po"
+    uploaded.save(update_fields=["file_uri"])
+    job.record_sync_failure(ValueError("file rejected by Smartling"), permanent=True, pushing=True)
+    return BlockedPush(uploaded=uploaded, stranded=stranded)

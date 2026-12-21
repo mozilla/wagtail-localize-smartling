@@ -24,7 +24,14 @@ from wagtail.admin.viewsets.model import ModelViewSet
 from wagtail.admin.widgets import BooleanRadioSelect
 from wagtail.permission_policies import ModelPermissionPolicy
 
-from .models import ORDER_STATES_NEEDING_ATTENTION, NothingToTranslateError, Order, OrderItem, OrderState
+from .models import (
+    ORDER_STATES_NEEDING_ATTENTION,
+    NothingToTranslateError,
+    Order,
+    OrderAlreadySubmitted,
+    OrderItem,
+    OrderState,
+)
 from .page_locale_table import build_coverage_table
 from .panels import OrderPagesPanel
 from .send_history import build_send_history
@@ -50,8 +57,10 @@ class OrderReportFilterSet(WagtailFilterSet):
     )
     state = django_filters.ChoiceFilter(
         label=_("Status"),
+        # Order.state is a property, so there is no column to match against.
+        # get_base_queryset() annotates the state this filter reads.
+        field_name="annotated_state",
         choices=OrderState.choices,
-        method="filter_state",
         widget=forms.RadioSelect,
         empty_label=_("All"),
     )
@@ -70,9 +79,6 @@ class OrderReportFilterSet(WagtailFilterSet):
             return queryset.filter(annotated_state__in=ORDER_STATES_NEEDING_ATTENTION)
 
         return queryset.exclude(annotated_state__in=ORDER_STATES_NEEDING_ATTENTION)
-
-    def filter_state(self, queryset, name, value):
-        return queryset.filter(annotated_state=value)
 
 
 class OrderPermissionPolicy(ModelPermissionPolicy):
@@ -151,14 +157,6 @@ class OrderIndexView(generic.IndexView):
         )
 
 
-class OrderAlreadySubmitted(Exception):
-    """Raised when the edit screen is asked for an order that has been sent."""
-
-    def __init__(self, order: Order):
-        super().__init__(f"Order {order.pk} has been submitted")
-        self.order = order
-
-
 class OrderEditView(generic.EditView):
     """The draft screen: an order that is still being assembled."""
 
@@ -202,7 +200,11 @@ class OrderEditView(generic.EditView):
         # thrown away.
         self.object = form.save()
         try:
-            self.object.submit(user=self.request.user)
+            self.object.submit(user=self.request.user, require_draft=True)
+        except OrderAlreadySubmitted:
+            # Re-raised here, to give the user a specific error, rather than the
+            # generic message to try again.
+            raise
         except NothingToTranslateError:
             # No page in the order has a locale left to send. Smartling was never
             # reached, so repeating the click cannot change the outcome.
