@@ -211,6 +211,26 @@ def test_the_panel_lists_an_order_whose_send_is_stuck(client, root_page, superus
     assert "Stalled" in panel_text(panel)
 
 
+def test_the_panel_leaves_out_an_order_whose_failed_send_was_sent_again(client, root_page, superuser):
+    resent_order = OrderFactory(created_by=superuser, name="Resent")
+    failed_job = JobFactory(source_instance=root_page, order=resent_order, synced=True)
+    failed_job.record_sync_failure(ValueError("duplicate name"), permanent=True, pushing=True)
+    # Resubmitting sends the order again, which means that this order shold not
+    # show up on the dashboard panel.
+    JobFactory(source_instance=root_page, order=resent_order, synced=True)
+
+    # A failing order that was not resent does show up on the dashboard.
+    still_failing_order = OrderFactory(created_by=superuser, name="Still failing")
+    still_failing_job = JobFactory(source_instance=root_page, order=still_failing_order, synced=True)
+    still_failing_job.record_sync_failure(ValueError("file rejected"), permanent=True, pushing=True)
+
+    panel = dashboard_panel(client, superuser)
+
+    assert_groups_shown(panel, PANEL_NEEDS_SENDING_AGAIN)
+    assert "Still failing" in panel_text(panel)
+    assert "Resent" not in panel_text(panel)
+
+
 def test_the_panel_is_absent_when_there_is_nothing_to_do(client, root_page, superuser):
     # An order being translated with nothing wrong with it should not be shown,
     # because it does not need any user action.

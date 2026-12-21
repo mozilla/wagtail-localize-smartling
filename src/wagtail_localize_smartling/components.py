@@ -9,7 +9,7 @@ from django.forms import Media
 from wagtail.admin.staticfiles import versioned_static
 from wagtail.admin.ui.components import Component
 
-from .models import LandedTranslationTask, Order
+from .models import Job, LandedTranslationTask, Order
 from .permissions import order_permission_policy
 
 
@@ -64,8 +64,11 @@ class OpenOrdersPanel(SmartlingDashboardPanel):
             .order_by("created_at")
         )
         latest_job = Order.latest_job_subquery()
+        # Get the order pks for failed jobs first, to avoid annotating Orders
+        # that do not have failed jobs below.
+        order_ids_with_a_failed_job = Job.objects.filter(last_sync_error_at__isnull=False).values("order")
         failing_orders = (
-            Order.objects.filter(submitted_at__isnull=False)
+            Order.objects.filter(submitted_at__isnull=False, pk__in=order_ids_with_a_failed_job)
             .annotate(
                 latest_sync_error_at=Subquery(latest_job.values("last_sync_error_at")[:1]),
                 latest_sync_blocked=Subquery(latest_job.values("sync_blocked")[:1]),
