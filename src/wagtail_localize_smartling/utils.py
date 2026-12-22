@@ -32,8 +32,8 @@ LONGEST_RESEND_SUFFIX_LENGTH = len("-99")
 
 def subtree_pages_arrive_later() -> bool:
     """Whether a subtree is walked by a background worker, rather than inside the request that asked for it."""
-    config = getattr(settings, "WAGTAILLOCALIZE_JOBS", {"BACKEND": "wagtail_localize.tasks.ImmediateBackend"})
-    return not issubclass(import_string(config["BACKEND"]), ImmediateBackend)
+    jobs_setting = getattr(settings, "WAGTAILLOCALIZE_JOBS", {"BACKEND": "wagtail_localize.tasks.ImmediateBackend"})
+    return not issubclass(import_string(jobs_setting["BACKEND"]), ImmediateBackend)
 
 
 def format_smartling_locale_id(locale_id: str) -> str:

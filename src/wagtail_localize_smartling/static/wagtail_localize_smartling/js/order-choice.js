@@ -13,8 +13,8 @@
 (function () {
     const FIELD_PREFIX = 'component-wagtail_localize_smartling_job-';
     const CHOICE_SELECTOR = `input[type="radio"][name="${FIELD_PREFIX}how_to_send_choice"]`;
-    const SUBTREE_SELECTOR = 'input[type="checkbox"][name="include_subtree"]';
-    const NOTE_SELECTOR = '[data-subtree-order-note]';
+    const SUBTREE_CHECKBOX_SELECTOR = 'input[type="checkbox"][name="include_subtree"]';
+    const SUBTREE_NOTE_SELECTOR = '[data-subtree-order-note]';
     const ERROR_SELECTOR = '.error-message';
     const SEND_NOW = 'now';
     const NEW_ORDER = 'new';
@@ -22,16 +22,15 @@
 
     // Due date is in none of these: it belongs to all three options.
     const ORDER_FIELDS = ['new_order_name', 'new_order_notes', 'order'];
-    const FIELDS_USED_BY = {
+    const ORDER_FIELDS_USED_BY_CHOICE = {
         [SEND_NOW]: [],
         [NEW_ORDER]: ['new_order_name', 'new_order_notes'],
         [EXISTING_ORDER]: ['order']
     };
 
-    // True while the script, rather that the editor, is what moved the choice
-    // off "Send now". Unticking the subtree box restores "Send now", so a
-    // choice the editor picked is not overwritten.
-    let scriptMovedChoice = false;
+    // Unticking the subtree box restores "Send now" only while this is true,
+    // so a choice the editor picked is not overwritten.
+    let scriptMovedChoiceOffSendNow = false;
 
     // True until the editor moves the choice or the subtree box. The errors on
     // screen belong to the refused submission, so a row carrying one starts out
@@ -39,27 +38,27 @@
     // the errors stale, and the choice hides the row again.
     let errorsStillDescribeTheForm = true;
 
-    function chosenOption() {
-        const checked = document.querySelector(`${CHOICE_SELECTOR}:checked`);
-        return checked ? checked.value : SEND_NOW;
+    function getHowToSendChoice() {
+        const checkedRadio = document.querySelector(`${CHOICE_SELECTOR}:checked`);
+        return checkedRadio ? checkedRadio.value : SEND_NOW;
     }
 
-    function radioForChoice(value) {
+    function getRadioForChoice(value) {
         return document.querySelector(`${CHOICE_SELECTOR}[value="${value}"]`);
     }
 
-    function rowOf(input) {
+    function getFieldRow(input) {
         // Wagtail wraps each field, and wagtail-localize puts that wrapper in
         // a list item, so hiding the row takes the label with the input.
         return input.closest('li') || input.closest('.w-field__wrapper');
     }
 
     function showOrderFieldsForChoice() {
-        const fieldsTheChoiceUses = FIELDS_USED_BY[chosenOption()] || [];
+        const fieldsTheChoiceUses = ORDER_FIELDS_USED_BY_CHOICE[getHowToSendChoice()] || [];
 
         ORDER_FIELDS.forEach((fieldName) => {
             const input = document.getElementById(`id_${FIELD_PREFIX}${fieldName}`);
-            const row = input && rowOf(input);
+            const row = input && getFieldRow(input);
             if (!row) {
                 return;
             }
@@ -76,8 +75,8 @@
     }
 
     function offerSendNowUnlessSubtreeIncluded() {
-        const subtreeCheckbox = document.querySelector(SUBTREE_SELECTOR);
-        const sendNowRadio = radioForChoice(SEND_NOW);
+        const subtreeCheckbox = document.querySelector(SUBTREE_CHECKBOX_SELECTOR);
+        const sendNowRadio = getRadioForChoice(SEND_NOW);
         if (!subtreeCheckbox || !sendNowRadio) {
             return;
         }
@@ -89,22 +88,22 @@
         if (sendNowRow && sendNowRow.querySelectorAll(CHOICE_SELECTOR).length > 1) {
             sendNowRow = null;
         }
-        const note = document.querySelector(NOTE_SELECTOR);
+        const subtreeNote = document.querySelector(SUBTREE_NOTE_SELECTOR);
 
         if (subtreeCheckbox.checked) {
             if (sendNowRow) {
                 sendNowRow.style.display = 'none';
             }
             sendNowRadio.disabled = true;
-            if (note) {
-                note.hidden = false;
+            if (subtreeNote) {
+                subtreeNote.hidden = false;
             }
 
             if (sendNowRadio.checked) {
-                const newOrderRadio = radioForChoice(NEW_ORDER);
+                const newOrderRadio = getRadioForChoice(NEW_ORDER);
                 if (newOrderRadio) {
                     newOrderRadio.checked = true;
-                    scriptMovedChoice = true;
+                    scriptMovedChoiceOffSendNow = true;
                 }
             }
         } else {
@@ -112,33 +111,33 @@
                 sendNowRow.style.display = '';
             }
             sendNowRadio.disabled = false;
-            if (note) {
-                note.hidden = true;
+            if (subtreeNote) {
+                subtreeNote.hidden = true;
             }
 
-            if (scriptMovedChoice) {
+            if (scriptMovedChoiceOffSendNow) {
                 sendNowRadio.checked = true;
-                scriptMovedChoice = false;
+                scriptMovedChoiceOffSendNow = false;
             }
         }
     }
 
-    function refresh() {
+    function updateFormForChoiceAndSubtree() {
         offerSendNowUnlessSubtreeIncluded();
         showOrderFieldsForChoice();
     }
 
-    function onEditorChanged() {
+    function onFormChangedByEditor() {
         errorsStillDescribeTheForm = false;
-        refresh();
+        updateFormForChoiceAndSubtree();
     }
 
     function onChoiceChanged() {
-        scriptMovedChoice = false;
-        onEditorChanged();
+        scriptMovedChoiceOffSendNow = false;
+        onFormChangedByEditor();
     }
 
-    function hideTheFieldsTheChoiceDoesNotUse() {
+    function startWatchingChoiceAndSubtree() {
         const choiceRadios = document.querySelectorAll(CHOICE_SELECTOR);
         if (!choiceRadios.length) {
             return;
@@ -150,17 +149,17 @@
             radio.addEventListener('click', onChoiceChanged);
         });
 
-        const subtreeCheckbox = document.querySelector(SUBTREE_SELECTOR);
+        const subtreeCheckbox = document.querySelector(SUBTREE_CHECKBOX_SELECTOR);
         if (subtreeCheckbox) {
-            subtreeCheckbox.addEventListener('change', onEditorChanged);
+            subtreeCheckbox.addEventListener('change', onFormChangedByEditor);
         }
 
-        refresh();
+        updateFormForChoiceAndSubtree();
     }
 
     if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', hideTheFieldsTheChoiceDoesNotUse);
+        document.addEventListener('DOMContentLoaded', startWatchingChoiceAndSubtree);
     } else {
-        hideTheFieldsTheChoiceDoesNotUse();
+        startWatchingChoiceAndSubtree();
     }
 })();

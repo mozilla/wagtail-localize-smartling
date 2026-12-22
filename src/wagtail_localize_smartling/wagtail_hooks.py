@@ -115,9 +115,9 @@ def default_send_to_smartling_js():
 
 
 @hooks.register("insert_global_admin_js")  # pyright: ignore[reportOptionalCall]
-def order_choice_js():
+def get_order_choice_script_tag():
     """
-    Load order-choice.js, which tailors the order fields to the chosen "How to send this" option.
+    Return the script tag for order-choice.js, which tailors the order fields to the chosen "How to send this" option.
 
     insert_global_admin_js puts the script on every admin page. The script returns early
     where the "How to send this" radios are absent.

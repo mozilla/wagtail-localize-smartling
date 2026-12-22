@@ -114,7 +114,7 @@ class JobForm(WagtailAdminModelForm):
             # _describe_order gives each order a page count, so the subtree is
             # stated in the same terms.
             subtree_page_count = self.descendant_count + 1
-            subtree_size = ngettext(
+            subtree_size_text = ngettext(
                 "This page and its subtree are %(count)s page.",
                 "This page and its subtree are %(count)s pages.",
                 subtree_page_count,
@@ -128,7 +128,7 @@ class JobForm(WagtailAdminModelForm):
             )
             self.fields["how_to_send_choice"].help_text = format_html(
                 '{} <span data-subtree-order-note role="status" hidden>{}</span>',
-                subtree_size,
+                subtree_size_text,
                 subtree_note,
             )
 
