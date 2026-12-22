@@ -17,14 +17,20 @@ from django.http import HttpResponse
 from django.urls import reverse
 from django.utils import timezone
 from pytest_django.asserts import assertRedirects
-from wagtail.models import Locale, Page
+from wagtail.models import Page
 
 from wagtail_localize_smartling import models as wls_models
 from wagtail_localize_smartling.forms import JobForm
 
 from testapp.factories import InfoPageFactory, InfoSnippetFactory, TranslationSourceFactory
 from tests.factories import JobFactory, OrderFactory, OrderItemFactory
-from tests.helpers import COMPONENT_PREFIX, build_submit_data, get_submit_url
+from tests.helpers import (
+    COMPONENT_PREFIX,
+    add_child_pages,
+    build_submit_data,
+    get_snippet_submit_url,
+    get_submit_url,
+)
 
 
 pytestmark = pytest.mark.django_db
@@ -80,11 +86,6 @@ def get_order_name_in_the_form(response: HttpResponse) -> str:
 def get_submission_redirect_url(page: Page) -> str:
     """Where an accepted submission lands: the explorer for the page's parent."""
     return reverse("wagtailadmin_explore", kwargs={"parent_page_id": page.get_parent().pk})
-
-
-def add_child_pages(page: Page, count: int) -> None:
-    for index in range(count):
-        InfoPageFactory(parent=page, title=f"Child {index}")
 
 
 def give_user_view_order_permission(user: User) -> None:
@@ -537,7 +538,7 @@ def test_a_subtree_starting_a_new_order_creates_only_one_order(client, page, sup
 
 
 def test_a_subtree_whose_order_is_sent_midway_is_not_lost(
-    client, page, superuser, smartling_project, a_background_worker, smartling_logs
+    client, page, superuser, smartling_project, held_subtree_tasks, smartling_logs
 ):
     order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
     add_child_pages(page, count=3)
@@ -552,9 +553,9 @@ def test_a_subtree_whose_order_is_sent_midway_is_not_lost(
     )
     # The order gets submitted before the background task can add the subtree to it.
     order.submit(user=superuser)
-    assert len(a_background_worker) == 1
+    assert len(held_subtree_tasks) == 1
     # The background task processes the subtree.
-    a_background_worker[0]()
+    held_subtree_tasks[0]()
 
     # The order went to Smartling holding only the page itself. Each stranded
     # descendant follows as its own job.
@@ -570,7 +571,7 @@ def test_a_subtree_whose_order_is_sent_midway_is_not_lost(
 
 
 def test_a_subtree_whose_order_is_deleted_midway_is_not_lost(
-    client, page, superuser, smartling_project, a_background_worker, smartling_logs
+    client, page, superuser, smartling_project, held_subtree_tasks, smartling_logs
 ):
     order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
     add_child_pages(page, count=3)
@@ -584,9 +585,9 @@ def test_a_subtree_whose_order_is_deleted_midway_is_not_lost(
     # The order gets deleted before the background task can add the subtree to it.
     wls_models.Order.objects.filter(pk=order.pk).delete()
     assert wls_models.Order.objects.count() == 0
-    assert len(a_background_worker) == 1
+    assert len(held_subtree_tasks) == 1
     # The background task processes the subtree.
-    a_background_worker[0]()
+    held_subtree_tasks[0]()
 
     # Each stranded descendant follows as its own job.
     assert wls_models.Job.objects.count() == 3
@@ -888,6 +889,7 @@ def test_the_form_keeps_the_markup_the_order_choice_script_reaches_into(client, 
     send_now = soup.select_one(f'input[name="{COMPONENT_PREFIX}-how_to_send_choice"][value="now"]')
     assert send_now is not None
     option_wrapper = send_now.find_parent("div")
+    assert option_wrapper is not None, "The Send now radio is not in a wrapper of its own"
     assert len(option_wrapper.select(f'input[name="{COMPONENT_PREFIX}-how_to_send_choice"]')) == 1
 
     assert soup.select_one('input[name="include_subtree"]') is not None
@@ -900,7 +902,10 @@ def test_a_refused_field_is_marked_the_way_the_order_choice_script_looks_for(cli
     response = client.post(get_submit_url(page), build_submit_data(page, how_to_send_choice="new", new_order_name=""))
 
     soup = BeautifulSoup(response.content.decode(), "html.parser")
-    refused_row = soup.select_one(f"#id_{COMPONENT_PREFIX}-new_order_name").find_parent("li")
+    refused_field = soup.select_one(f"#id_{COMPONENT_PREFIX}-new_order_name")
+    assert refused_field is not None, "The order name field is not on the re-rendered form"
+    refused_row = refused_field.find_parent("li")
+    assert refused_row is not None, "The order name field is not in a row the script can hide"
     assert refused_row.select_one(".error-message") is not None
 
 
@@ -914,7 +919,7 @@ def test_a_page_with_descendants_joins_alone_when_the_subtree_is_not_ticked(clie
     assert order.order_items.count() == 1
 
 
-def test_a_page_sent_to_an_order_twice_is_held_once(client, page, superuser, smartling_project):
+def test_a_page_sent_to_an_order_twice_joins_it_once(client, page, superuser, smartling_project):
     """An order holds a page once however often it is sent there."""
     order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
     add_child_pages(page, count=3)
@@ -958,7 +963,7 @@ def test_a_subtree_sent_for_a_second_locale_adds_locales_not_pages(client, page,
     assert set(page_item.translations.values_list("target_locale_id", flat=True)) == set(target_locales)
 
 
-def test_a_submission_with_smartling_switched_off_leaves_the_order_alone(client, page, superuser, smartling_project):
+def test_a_submission_with_the_component_turned_off_leaves_the_order_alone(client, page, superuser, smartling_project):
     """Nothing joins an order when the component is disabled."""
     order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
     add_child_pages(page, count=3)
@@ -971,28 +976,15 @@ def test_a_submission_with_smartling_switched_off_leaves_the_order_alone(client,
     assert order.order_items.count() == 0
 
 
-def test_a_snippet_with_the_subtree_box_forced_on_joins_as_one_page(client, superuser, smartling_project):
+def test_a_snippet_with_the_subtree_box_forced_on_joins_the_order_alone(client, superuser, smartling_project):
     """A snippet has no descendants, so the subtree box changes nothing about what joins."""
     snippet = InfoSnippetFactory(content="Test snippet")
     order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
     client.force_login(superuser)
-    url = reverse(
-        "wagtail_localize:submit_snippet_translation",
-        kwargs={"app_label": "testapp", "model_name": "infosnippet", "pk": snippet.pk},
-    )
+    # Ticked by hand: the snippet form has no such box, and carrying a subtree
+    # is gated on the object really having descendants.
+    data = build_submit_data(snippet, include_subtree=True, how_to_send_choice="existing", order=order.pk)
 
-    client.post(
-        url,
-        {
-            "locales": list(Locale.objects.exclude(pk=snippet.locale_id).values_list("pk", flat=True)),
-            f"{COMPONENT_PREFIX}-enabled": True,
-            f"{COMPONENT_PREFIX}-due_date": "",
-            f"{COMPONENT_PREFIX}-how_to_send_choice": "existing",
-            f"{COMPONENT_PREFIX}-order": order.pk,
-            # Ticked by hand: the snippet form has no such box, and carrying a
-            # subtree is gated on the object really having descendants.
-            "include_subtree": "on",
-        },
-    )
+    client.post(get_snippet_submit_url(snippet), data)
 
     assert order.order_items.count() == 1

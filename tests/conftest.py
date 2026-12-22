@@ -2,9 +2,10 @@ import dataclasses
 import json
 import logging
 
+from collections.abc import Callable
 from io import BytesIO
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import quote
 from zipfile import ZipFile
 
@@ -37,20 +38,32 @@ if TYPE_CHECKING:
 
 
 @pytest.fixture()
-def a_background_worker(mocker, settings):
+def background_worker_backend(settings) -> None:
     """
-    A deployment where the subtree walk is handed to a worker instead of running inline.
+    WAGTAILLOCALIZE_JOBS pointing at a worker backend, so the app reports
+    subtree pages as still on their way.
 
-    Returns the held tasks, so a test can run them at the moment a real worker would.
+    This setting is what subtree_pages_arrive_later() reads. It does not
+    replace wagtail-localize's background object, which is built at import.
     """
     settings.WAGTAILLOCALIZE_JOBS = {"BACKEND": "wagtail_localize.tasks.DjangoRQJobBackend"}
-    held = []
+
+
+@pytest.fixture()
+def held_subtree_tasks(background_worker_backend, mocker) -> list[Callable[[], Any]]:
+    """
+    The subtree tasks wagtail-localize enqueues, held for the test to run.
+
+    Patching enqueue is what holds them back. The default backend runs them
+    inside the same request, leaving no window for the order to change.
+    """
+    held_tasks: list[Callable[[], Any]] = []
     mocker.patch.object(
         submit_translations.background,
         "enqueue",
-        side_effect=lambda func, args, kwargs: held.append(lambda: func(*args, **kwargs)),
+        side_effect=lambda func, args, kwargs: held_tasks.append(lambda: func(*args, **kwargs)),
     )
-    return held
+    return held_tasks
 
 
 @pytest.fixture(autouse=True)

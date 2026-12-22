@@ -490,7 +490,7 @@ def test_an_order_with_no_locale_ticked_offers_nothing_to_submit(client, superus
 
 
 def test_the_draft_screen_says_subtree_pages_arrive_in_the_background(
-    client, superuser, root_page, a_background_worker
+    client, superuser, root_page, background_worker_backend
 ):
     page = InfoPageFactory(parent=root_page, title="Firefox release notes")
     order = draft_order_with_one_page(page, superuser)
@@ -501,7 +501,7 @@ def test_the_draft_screen_says_subtree_pages_arrive_in_the_background(
     assert "Pages added as part of a subtree arrive in the background" in content
 
 
-def test_the_draft_screen_is_quiet_where_pages_cannot_arrive_late(client, superuser, root_page):
+def test_the_draft_screen_omits_the_subtree_notice_without_a_background_worker(client, superuser, root_page):
     """Without a worker every page has joined before the screen can be opened."""
     page = InfoPageFactory(parent=root_page, title="Firefox release notes")
     order = draft_order_with_one_page(page, superuser)
@@ -509,4 +509,5 @@ def test_the_draft_screen_is_quiet_where_pages_cannot_arrive_late(client, superu
 
     content = client.get(edit_url(order)).content.decode()
 
+    assert page.title in content
     assert "arrive in the background" not in content
