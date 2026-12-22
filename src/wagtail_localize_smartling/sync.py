@@ -3,7 +3,7 @@ import hashlib
 import logging
 
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, NamedTuple, assert_never
+from typing import TYPE_CHECKING, NamedTuple, assert_never
 
 import polib
 
@@ -15,7 +15,7 @@ from . import utils
 from .api.client import BatchNotFound as SmartlingBatchNotFound
 from .api.client import JobNotFound as SmartlingJobNotFound
 from .api.client import client
-from .api.types import GetBatchStatusResponseData, JobStatus
+from .api.types import BatchItemData, GetBatchStatusResponseData, JobStatus
 from .constants import PENDING_STATUSES, TRANSLATED_STATUSES, UNTRANSLATED_STATUSES
 from .settings import settings as smartling_settings
 from .signals import (
@@ -134,13 +134,6 @@ class LandedFile(NamedTuple):
     file_uri: str
 
 
-class UnusableFile(NamedTuple):
-    """A file the batch rejected, with whatever Smartling said about it."""
-
-    file_uri: str
-    errors: Any
-
-
 class PendingFilesByNextAction(NamedTuple):
     """
     The files a job still owes Smartling, grouped by what the push does about each.
@@ -151,7 +144,7 @@ class PendingFilesByNextAction(NamedTuple):
 
     to_record: list[LandedFile]
     to_send: list["JobFile"]
-    to_report_unusable: list[UnusableFile]
+    to_report_unusable: list[BatchItemData]
 
 
 def is_failure_permanent(exc: Exception) -> bool:
@@ -404,7 +397,7 @@ def _send_pending_files_in_batch(job: "Job", pending_files: list["JobFile"]) -> 
                 # Raised only once every landed file is recorded, because the
                 # job blocks here and is never pushed again.
                 rejected = ", ".join(
-                    _describe_unusable_file(unusable_file) for unusable_file in grouped_files.to_report_unusable
+                    _describe_unusable_file(batch_item) for batch_item in grouped_files.to_report_unusable
                 )
                 raise BatchFileUnusable(f"Smartling could not accept {rejected} in batch {job.batch_uid}")
             pending_files = grouped_files.to_send
@@ -431,7 +424,7 @@ def _send_pending_files_in_batch(job: "Job", pending_files: list["JobFile"]) -> 
     _upload_files_to_batch(job, pending_files, batch_uid=batch_uid)
 
 
-def _describe_unusable_file(unusable_file: UnusableFile) -> str:
+def _describe_unusable_file(batch_item: BatchItemData) -> str:
     """
     Name a rejected file and what Smartling said about it, for an error an editor reads.
 
@@ -439,7 +432,7 @@ def _describe_unusable_file(unusable_file: UnusableFile) -> str:
     recognise is rendered with str() rather than dropped. Each error is capped,
     so one really long message cannot take up all of last_sync_error.
     """
-    errors = unusable_file.errors
+    errors = batch_item["errors"]
     described_errors = []
     for error in errors if isinstance(errors, list) else [errors]:
         detail = (error.get("message") or error.get("key") or error) if isinstance(error, dict) else error
@@ -450,8 +443,8 @@ def _describe_unusable_file(unusable_file: UnusableFile) -> str:
             described_error = described_error[: BATCH_ITEM_ERROR_MAX_LENGTH - 1] + "\u2026"
         described_errors.append(described_error)
     if not described_errors:
-        return unusable_file.file_uri
-    return f"{unusable_file.file_uri} ({'; '.join(described_errors)})"
+        return batch_item["fileUri"]
+    return f"{batch_item['fileUri']} ({'; '.join(described_errors)})"
 
 
 def _group_pending_files_by_next_action(
@@ -464,9 +457,9 @@ def _group_pending_files_by_next_action(
     which a group is acted on.
     """
     batch_item_by_file_uri = {item["fileUri"]: item for item in batch["files"]}
-    to_record = []
-    to_send = []
-    to_report_unusable = []
+    to_record: list[LandedFile] = []
+    to_send: list[JobFile] = []
+    to_report_unusable: list[BatchItemData] = []
 
     for job_file in pending_files:
         file_uri = client.get_file_uri_for_job_file(job_file=job_file)
@@ -479,8 +472,9 @@ def _group_pending_files_by_next_action(
         elif action is FileAction.SEND_IT_IN_A_BATCH:
             to_send.append(job_file)
         elif action is FileAction.REPORT_IT_UNUSABLE:
-            errors = batch_item["errors"] if batch_item else ""
-            to_report_unusable.append(UnusableFile(file_uri=file_uri, errors=errors))
+            # Looked up again, rather than reusing batch_item, because only a
+            # batch item's FAILED status produces this action.
+            to_report_unusable.append(batch_item_by_file_uri[file_uri])
         elif action is FileAction.WAIT_FOR_A_LATER_BATCH:
             logger.info("Batch %s of job %s was told not to expect %s", job.batch_uid, job, file_uri)
         elif action is FileAction.WAIT_FOR_THIS_BATCH:
