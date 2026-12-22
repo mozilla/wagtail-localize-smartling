@@ -895,6 +895,17 @@ def test_the_form_keeps_the_markup_the_order_choice_script_reaches_into(client, 
     assert soup.select_one('input[name="include_subtree"]') is not None
 
 
+def test_the_order_choice_script_stays_off_the_admin_dashboard(client, superuser):
+    client.force_login(superuser)
+
+    response = client.get(reverse("wagtailadmin_home"))
+    content = response.content.decode()
+
+    assert response.status_code == 200
+    assert "wagtailadmin/js/core.js" in content  # Make sure we're looking at content with Wagtail's own admin script
+    assert "order-choice.js" not in content
+
+
 def test_a_refused_field_is_marked_the_way_the_order_choice_script_looks_for(client, page, superuser):
     """A row the form re-renders with an error stays on screen, so it has to be findable."""
     client.force_login(superuser)

@@ -112,17 +112,3 @@ def default_send_to_smartling_js():
         '<script src="{src}"></script>',
         src=versioned_static("wagtail_localize_smartling/js/default-send-to-smartling.js"),
     )
-
-
-@hooks.register("insert_global_admin_js")  # pyright: ignore[reportOptionalCall]
-def get_order_choice_script_tag():
-    """
-    Return the script tag for order-choice.js, which tailors the order fields to the chosen "How to send this" option.
-
-    insert_global_admin_js puts the script on every admin page. The script returns early
-    where the "How to send this" radios are absent.
-    """
-    return format_html(
-        '<script src="{src}"></script>',
-        src=versioned_static("wagtail_localize_smartling/js/order-choice.js"),
-    )

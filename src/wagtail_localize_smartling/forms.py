@@ -10,6 +10,7 @@ from django.utils.timesince import timesince
 from django.utils.translation import gettext, ngettext
 from django.utils.translation import gettext_lazy as _
 from wagtail.admin.forms import WagtailAdminModelForm
+from wagtail.admin.staticfiles import versioned_static
 from wagtail.models import Page
 
 from .settings import settings as smartling_settings
@@ -135,6 +136,13 @@ class JobForm(WagtailAdminModelForm):
         # The "how_to_send_choice" field governs the fields below it, so it
         # should render before them.
         self.order_fields(["enabled", "how_to_send_choice", "new_order_name", "new_order_notes", "order", "due_date"])
+
+    @property
+    def media(self) -> forms.Media:
+        """The form's media, plus order-choice.js, which tailors the order fields to the "How to send this" choice."""
+        # A `class Media` body would resolve the path at import time, before
+        # collectstatic has run.
+        return super().media + forms.Media(js=[versioned_static("wagtail_localize_smartling/js/order-choice.js")])
 
     @cached_property
     def is_subtree_included(self) -> bool:
