@@ -327,7 +327,7 @@ class SmartlingSubmitTranslationMixin(SubmitTranslationView if TYPE_CHECKING els
         return component_form is not None and component_form.is_subtree_included
 
     def _smartling_component_form(self) -> JobForm | None:
-        """This library's own form on the submit page, once it has been cleaned."""
+        """The Smartling job component's form, or None when that component is absent or was not cleaned."""
         for component, _instance, form in self.components.components:
             if component["model"] is Job:
                 # A disabled component is never cleaned, so it has no cleaned_data.

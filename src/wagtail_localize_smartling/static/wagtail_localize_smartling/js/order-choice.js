@@ -3,11 +3,10 @@
 // "Send now" away once the subtree is included.
 //
 // wagtail-localize renders every field of a component whatever the choice is,
-// so an editor sending a page on its own is shown an order name, notes textarea
-// and an order dropdown that will all be ignored, and an editor checking the
-// "Include subtree" checkbox only learns that a subtree cannot be sent on its
-// own after pressing the button. To make the UX better, we hide the fields that
-// should not be filled in, based on the user's choice.
+// so a page sent on its own still shows an order name, a notes textarea and an
+// order dropdown. JobForm.clean refuses any of them that is filled in.
+// Without this script, ticking "Include subtree" leaves "Send now" selectable,
+// and JobForm.clean refuses that pair only after the editor presses the button.
 //
 // The markup below belongs to wagtail-localize and to Wagtail, so every lookup
 // says what it is looking for and gives up quietly when it is not there.
@@ -29,15 +28,15 @@
         [EXISTING_ORDER]: ['order']
     };
 
-    // True while the script, rather than the editor, is what moved the choice
-    // off "Send now", so that unticking the subtree box puts the choice back
-    // without overwriting one the editor made deliberately.
+    // True while the script, rather that the editor, is what moved the choice
+    // off "Send now". Unticking the subtree box restores "Send now", so a
+    // choice the editor picked is not overwritten.
     let scriptMovedChoice = false;
 
-    // True until the editor changes something. The errors on screen describe
-    // the submission that was refused, so the rows carrying them start out
-    // visible however the choice would have them; once the form has moved on,
-    // they are about a submission that no longer exists.
+    // True until the editor moves the choice or the subtree box. The errors on
+    // screen belong to the refused submission, so a row carrying one starts out
+    // visible whatever the choice would do with it. The first such change makes
+    // the errors stale, and the choice hides the row again.
     let errorsStillDescribeTheForm = true;
 
     function chosenOption() {
@@ -65,8 +64,8 @@
                 return;
             }
 
-            // A row carrying its own error is on screen to be fixed, so the
-            // choice does not get to hide it until the editor has moved on.
+            // A row carrying an error stays on screen to be fixed, so the choice
+            // hides it only once the editor moves the choice or the subtree box.
             const fieldIsInUse =
                 fieldsTheChoiceUses.includes(fieldName) ||
                 (errorsStillDescribeTheForm && !!row.querySelector(ERROR_SELECTOR));
@@ -83,9 +82,9 @@
             return;
         }
 
-        // Each option is wrapped on its own. If that ever stops being true,
-        // leave the wrapper alone rather than take every option off screen
-        // and strand the editor with nothing to choose.
+        // Django's RadioSelect wraps each radio option in its own div. A div
+        // holding more than one is the whole group, and hiding it would take
+        // every option off screen.
         let sendNowRow = sendNowRadio.closest('div');
         if (sendNowRow && sendNowRow.querySelectorAll(CHOICE_SELECTOR).length > 1) {
             sendNowRow = null;

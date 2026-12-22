@@ -281,6 +281,7 @@ def test_a_snippet_is_never_told_about_a_subtree(client, superuser, a_background
             f"{COMPONENT_PREFIX}-due_date": "",
             f"{COMPONENT_PREFIX}-how_to_send_choice": "existing",
             f"{COMPONENT_PREFIX}-order": order.pk,
+            # Ticked by hand: the snippet form has no such box.
             "include_subtree": "on",
         },
         follow=True,

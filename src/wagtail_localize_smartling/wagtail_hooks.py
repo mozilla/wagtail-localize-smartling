@@ -117,8 +117,10 @@ def default_send_to_smartling_js():
 @hooks.register("insert_global_admin_js")  # pyright: ignore[reportOptionalCall]
 def order_choice_js():
     """
-    Show only the order fields that the chosen "How to send this" option uses,
-    on wagtail-localize's submit/update-translation forms.
+    Load order-choice.js, which tailors the order fields to the chosen "How to send this" option.
+
+    insert_global_admin_js puts the script on every admin page. The script returns early
+    where the "How to send this" radios are absent.
     """
     return format_html(
         '<script src="{src}"></script>',

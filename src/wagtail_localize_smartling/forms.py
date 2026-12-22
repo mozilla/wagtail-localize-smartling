@@ -127,9 +127,9 @@ class JobForm(WagtailAdminModelForm):
                 "This page and its subtree are %(count)s pages.",
                 subtree_page_count,
             ) % {"count": subtree_page_count}
-            # The subtree_note stays hidden until the user checks the checkbox
-            # to include the subtree. The note lives in the help text, so that
-            # it is translated like every other string on this form.
+            # order-choice.js finds this note by its data-subtree-order-note attribute
+            # and unhides it once the subtree box is ticked.
+            # It is built here, not in JavaScript, so makemessages collects it.
             subtree_note = _(
                 "The pages in a subtree go to Smartling together, as one order, so they "
                 "cannot be sent on their own. Send the order once every page has been collected."
