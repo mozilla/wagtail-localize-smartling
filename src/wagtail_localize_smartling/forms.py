@@ -20,14 +20,6 @@ if TYPE_CHECKING:
     from .models import Order
 
 
-class SuggestedNameField(forms.CharField):
-    """A CharField that suggests its initial until an editor answers it."""
-
-    def bound_data(self, data: Any, initial: Any) -> Any:
-        # A disabled field is absent from a submission rather than empty.
-        return initial if data is None else data
-
-
 class JobForm(WagtailAdminModelForm):
     """
     Custom ModelForm for the Job model. We need to add the "user" key to the
@@ -69,7 +61,7 @@ class JobForm(WagtailAdminModelForm):
         self.descendant_count = (
             source_object_instance.get_descendants().count() if isinstance(source_object_instance, Page) else 0
         )
-        self.fields["new_order_name"] = SuggestedNameField(
+        self.fields["new_order_name"] = forms.CharField(
             label=_("Order name"),
             required=False,
             # This value is saved as Order.name, so it cannot be longer than that field.
