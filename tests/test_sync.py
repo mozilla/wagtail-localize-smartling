@@ -1625,6 +1625,42 @@ class TestSyncFailureRecording:
         assert job.consecutive_sync_failures == 1
         assert "no strings to translate" in job.last_sync_error
 
+    def test_a_rejected_file_leaves_the_page_that_landed_before_it_with_smartling(
+        self,
+        root_page,
+        smartling_project,
+        smartling_create_job,
+        smartling_create_batch_for_job,
+        responses,
+        settings,
+    ):
+        """
+        Smartling parses and attaches each file to the job as its own upload
+        finishes, so the page uploaded before the rejection is with translators
+        and only the rejected page needs a new job.
+
+        The batch waits for a file that is never sent, so it never executes and
+        job.batch_uid goes on naming a batch that is open in Smartling.
+        """
+        job = two_file_job(root_page, unsynced=True)
+        register_file_upload_to_batch(responses, settings, succeeds=True)
+        register_file_upload_to_batch(responses, settings, succeeds=False)
+
+        with pytest.raises(SyncJobException):
+            sync_job(job.pk)
+
+        job.refresh_from_db()
+        landed, rejected = job.files.all()
+        assert landed.file_uri == client.get_file_uri_for_job_file(job_file=landed)
+        assert rejected.file_uri == ""
+        assert job.sync_blocked is True
+        assert job.needs_a_new_job
+        assert job.batch_uid == BATCH_UID
+
+        resend_scope = job.get_resend_scope()
+        assert resend_scope.still_with_translators == [landed.translation_source]
+        assert {translation.source_id for translation in resend_scope.to_send_again} == {rejected.translation_source_id}
+
     def test_a_timeout_is_recorded_without_blocking(self, root_page, smartling_project):
         job = JobFactory(source_instance=root_page, unsynced=True)
 
