@@ -121,8 +121,6 @@ def test_notify_of_imported_translations__happy_path(mocker):
     mock_job.pk = 9876
     mock_job.user = submitter
     mock_job.user_id = submitter.pk
-    mock_source = mocker.Mock(name="test-source")
-    mock_job.translation_source.get_source_instance.return_value = mock_source
 
     mock_translation_fr = _mock_translation(
         mocker,
@@ -184,7 +182,6 @@ def test_notify_of_imported_translations__submitter_already_in_group_dedupes(moc
     mock_job.name = "Test Job"
     mock_job.user = submitter
     mock_job.user_id = submitter.pk
-    mock_job.translation_source.get_source_instance.return_value = mocker.Mock(name="src")
 
     mock_translation = _mock_translation(
         mocker,
@@ -229,7 +226,6 @@ def test_notify_of_imported_translations__submitter_only_when_group_missing(mock
     mock_job.name = "Test Job"
     mock_job.user = submitter
     mock_job.user_id = submitter.pk
-    mock_job.translation_source.get_source_instance.return_value = mocker.Mock(name="src")
 
     mock_translation = _mock_translation(
         mocker,
@@ -312,8 +308,6 @@ def test_notify_of_imported_translations__no_group_members_and_no_submitter(mock
     mock_job.pk = 9876
     mock_job.user = None
     mock_job.user_id = None
-    mock_source = mocker.Mock(name="test-source")
-    mock_job.translation_source.get_source_instance.return_value = mock_source
 
     mock_translation_fr = _mock_translation(
         mocker,

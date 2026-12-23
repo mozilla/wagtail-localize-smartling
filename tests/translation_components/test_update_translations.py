@@ -22,9 +22,7 @@ def test_update_translation_with_existing_pending_job_with_same_content_no_child
     client, root_page, superuser, smartling_project
 ):
     page = InfoPageFactory(parent=root_page, title="Component test page")
-    target_locale_ids = Locale.objects.values_list("pk", flat=True).filter(
-        language_code="de"
-    )
+    target_locale_ids = Locale.objects.values_list("pk", flat=True).filter(language_code="de")
 
     component_form_prefix = f"component-{Job._meta.db_table}"
 
@@ -56,7 +54,7 @@ def test_update_translation_with_existing_pending_job_with_same_content_no_child
     )
     assert {t.target_locale.language_code for t in translations} == {"de"}
 
-    assert Job.objects.filter(translation_source=translation_source).count() == 1
+    assert Job.objects.filter(files__translation_source=translation_source).count() == 1
 
     # Now submit translations
     update_translation_url = reverse(
@@ -79,19 +77,15 @@ def test_update_translation_with_existing_pending_job_with_same_content_no_child
         },
     )
 
-    assertRedirects(
-        post_response, reverse("wagtailadmin_explore", args=[page.get_parent().id])
-    )
-    assert Job.objects.filter(translation_source=translation_source).count() == 1
+    assertRedirects(post_response, reverse("wagtailadmin_explore", args=[page.get_parent().id]))
+    assert Job.objects.filter(files__translation_source=translation_source).count() == 1
 
 
 def test_update_translation_with_existing_completed_job_and_same_content_no_child_pages(
     client, root_page, superuser, smartling_project
 ):
     page = InfoPageFactory(parent=root_page, title="Component test page")
-    target_locale_ids = Locale.objects.values_list("pk", flat=True).filter(
-        language_code="de"
-    )
+    target_locale_ids = Locale.objects.values_list("pk", flat=True).filter(language_code="de")
 
     component_form_prefix = f"component-{Job._meta.db_table}"
 
@@ -123,10 +117,10 @@ def test_update_translation_with_existing_completed_job_and_same_content_no_chil
     )
     assert {t.target_locale.language_code for t in translations} == {"de"}
 
-    assert Job.objects.filter(translation_source=translation_source).count() == 1
+    assert Job.objects.filter(files__translation_source=translation_source).count() == 1
 
     now = timezone.now()
-    job: Job = Job.objects.filter(translation_source=translation_source).first()  # pyright: ignore[reportAssignmentType]
+    job: Job = Job.objects.filter(files__translation_source=translation_source).first()  # pyright: ignore[reportAssignmentType]
     job.status = JobStatus.COMPLETED
     job.first_synced_at = now
     job.last_synced_at = now
@@ -162,19 +156,15 @@ def test_update_translation_with_existing_completed_job_and_same_content_no_chil
         },
     )
 
-    assertRedirects(
-        post_response, reverse("wagtailadmin_explore", args=[page.get_parent().id])
-    )
-    assert Job.objects.filter(translation_source=translation_source).count() == 2
+    assertRedirects(post_response, reverse("wagtailadmin_explore", args=[page.get_parent().id]))
+    assert Job.objects.filter(files__translation_source=translation_source).count() == 2
 
 
 def test_update_translation_with_existing_pending_job_with_new_content_no_child_pages(
     client, root_page, superuser, smartling_project
 ):
     page = InfoPageFactory(parent=root_page, title="Component test page")
-    target_locale_ids = Locale.objects.values_list("pk", flat=True).filter(
-        language_code="de"
-    )
+    target_locale_ids = Locale.objects.values_list("pk", flat=True).filter(language_code="de")
 
     component_form_prefix = f"component-{Job._meta.db_table}"
 
@@ -206,7 +196,7 @@ def test_update_translation_with_existing_pending_job_with_new_content_no_child_
     )
     assert {t.target_locale.language_code for t in translations} == {"de"}
 
-    assert Job.objects.filter(translation_source=translation_source).count() == 1
+    assert Job.objects.filter(files__translation_source=translation_source).count() == 1
 
     page.title += " new"
     page.save_revision().publish()
@@ -232,7 +222,5 @@ def test_update_translation_with_existing_pending_job_with_new_content_no_child_
         },
     )
 
-    assertRedirects(
-        post_response, reverse("wagtailadmin_explore", args=[page.get_parent().id])
-    )
-    assert Job.objects.filter(translation_source=translation_source).count() == 2
+    assertRedirects(post_response, reverse("wagtailadmin_explore", args=[page.get_parent().id]))
+    assert Job.objects.filter(files__translation_source=translation_source).count() == 2
