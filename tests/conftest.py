@@ -59,18 +59,17 @@ def locales(settings):
 @pytest.fixture()
 def smartling_logs(caplog):
     """
-    This library's log records, for a test that asserts on them.
+    pytest's caplog, holding the log records this library's own logger emitted.
 
-    Its logger does not propagate, so pytest's handler on the root logger
-    would otherwise see nothing.
+    The test settings give that logger its own handler and propagate=False, so
+    the records never reach the root logger, where pytest attaches caplog's handler.
     """
-    smartling_logger = logging.getLogger("wagtail_localize_smartling")
-    propagated_before = smartling_logger.propagate
-    smartling_logger.propagate = True
+    package_logger = logging.getLogger("wagtail_localize_smartling")
+    package_logger.addHandler(caplog.handler)
     try:
         yield caplog
     finally:
-        smartling_logger.propagate = propagated_before
+        package_logger.removeHandler(caplog.handler)
 
 
 @pytest.fixture()
@@ -402,22 +401,6 @@ def smartling_get_batch_status__not_found(responses, settings, smartling_auth):
         )
 
     return add_missing_batch_response
-
-
-@pytest.fixture()
-def smartling_logs(caplog):
-    """
-    The records the library's own logger emitted during the test.
-
-    The test settings give that logger its own handler and propagate=False, so
-    the records never reach the root logger caplog listens on.
-    """
-    package_logger = logging.getLogger("wagtail_localize_smartling")
-    package_logger.addHandler(caplog.handler)
-    try:
-        yield caplog
-    finally:
-        package_logger.removeHandler(caplog.handler)
 
 
 @pytest.fixture()
