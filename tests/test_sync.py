@@ -1633,3 +1633,77 @@ class TestAJobDeletedInSmartling:
 
         job.refresh_from_db()
         assert job.needs_a_new_job is True
+
+
+class TestAJobWhosePagesWereDeleted:
+    """
+    Deleting a page cascades its TranslationSource away, and with it the
+    JobFile rows of every job that was sent it, leaving the job holding none.
+    """
+
+    def job_left_with_no_files(self, root_page, **job_kwargs):
+        page = InfoPageFactory(parent=root_page, title="A page deleted after it was sent")
+        job = JobFactory(source_instance=page, **job_kwargs)
+        page.delete()
+        assert not job.files.exists()
+        return job
+
+    def in_progress_in_smartling(self):
+        return patch(
+            "wagtail_localize_smartling.sync.client.get_job_details",
+            return_value={
+                "jobStatus": JobStatus.IN_PROGRESS,
+                "description": "",
+                "referenceNumber": "",
+                "dueDate": None,
+            },
+        )
+
+    def test_a_job_whose_files_reached_smartling_is_polled(self, root_page):
+        job = self.job_left_with_no_files(root_page, synced=True)
+
+        with self.in_progress_in_smartling():
+            sync_job(job.pk)
+
+        job.refresh_from_db()
+        assert job.status == JobStatus.IN_PROGRESS
+        assert job.consecutive_sync_failures == 0
+        assert job.last_sync_error == ""
+        assert job.sync_blocked is False
+
+    def test_a_job_whose_files_never_uploaded_is_polled(self, root_page):
+        """The uid is saved before the first upload, so a job can hold one and still have sent no file."""
+        job = self.job_left_with_no_files(root_page, synced=True, files__pushed=False)
+
+        with self.in_progress_in_smartling():
+            sync_job(job.pk)
+
+        job.refresh_from_db()
+        assert job.status == JobStatus.IN_PROGRESS
+        assert job.consecutive_sync_failures == 0
+        assert job.last_sync_error == ""
+        assert job.sync_blocked is False
+
+    def test_a_job_that_never_reached_smartling_is_left_alone(self, root_page, responses):
+        job = self.job_left_with_no_files(root_page, unsynced=True)
+
+        sync_job(job.pk)
+
+        job.refresh_from_db()
+        assert [call.request.url for call in responses.calls] == []
+        assert job.translation_job_uid == ""
+        assert job.consecutive_sync_failures == 0
+        assert job.last_sync_error == ""
+        assert job.sync_blocked is False
+
+    def test_a_job_that_still_holds_files_is_pushed(
+        self, root_page, smartling_create_job, smartling_create_batch_for_job, responses, settings
+    ):
+        job = JobFactory(source_instance=root_page, unsynced=True)
+        register_file_upload_to_batch(responses, settings, succeeds=True)
+
+        sync_job(job.pk)
+
+        job.refresh_from_db()
+        assert job.translation_job_uid == "dummy_translation_job_uid"
+        assert job.files.exclude(file_uri="").count() == 1

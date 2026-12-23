@@ -152,13 +152,18 @@ def sync_job(job_id: int) -> None:
 
     job, claimed_at = claim
     was_blocked = job.sync_blocked
+    # Pushing a job whose pages were deleted would only fail
+    # _check_job_can_be_authorized, since the cascade took its JobFile rows too.
+    holds_files = job.files.exists()
     # A blocked job is never pushed again, since its push failed.
-    pushing = not was_blocked and job.push_is_incomplete
+    pushing = holds_files and not was_blocked and job.push_is_incomplete
     try:
         if pushing:
             _initial_sync(job)
         elif job.translation_job_uid:
             _sync(job)
+        elif not holds_files:
+            logger.info("Job %s holds no files and never reached Smartling, so there is nothing to sync", job)
         # A blocked job with no uid never reached Smartling, so there is
         # nothing to poll and nothing worth pushing until the block is cleared.
     except Exception as e:
