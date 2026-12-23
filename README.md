@@ -355,8 +355,8 @@ Orders are listed under "Smartling orders" in the admin menu. Open one to see
 what it holds, set its due date and notes, and send it.
 
 ### Wagtail dashboard
-The Wagtail dashboard now also shows a panel for anyone holding `view_order`
-or `change_order`. It lists:
+The Wagtail dashboard shows a panel for anyone holding `view_order` or
+`change_order`. It lists:
 
 - **Open orders** — not sent yet. They link to the order's edit screen, or to
   its read-only screen for someone without `change_order`.
