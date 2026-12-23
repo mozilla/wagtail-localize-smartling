@@ -310,17 +310,40 @@ As well as the `sync_smartling` management command, the plugin sets the `callbac
 
 ### Permissions
 
-The `Order` model groups jobs together, and has the four standard Django permissions:
+The `Order` model groups jobs together. Grant these to whoever decides what
+goes to Smartling and when:
 
-- `wagtail_localize_smartling.add_order`
-- `wagtail_localize_smartling.change_order`
-- `wagtail_localize_smartling.delete_order`
-- `wagtail_localize_smartling.view_order`
+- `wagtail_localize_smartling.view_order` — read the order listing and see what
+  each order holds.
+- `wagtail_localize_smartling.change_order` — edit an order and send it to
+  Smartling. An order that has already been sent can no longer be changed.
+- `wagtail_localize_smartling.delete_order` — discard an order that has not
+  been sent.
+
+Django also creates `wagtail_localize_smartling.add_order`. Granting it does
+nothing. An order is opened from the submit-for-translation form of the first
+page that joins it.
 
 ## Usage
 
 ### Submitting new content for translation
-<!-- TODO -->
+
+wagtail-localize's Translate buttons lead to its submit form, where this
+plugin asks how the content should reach Smartling:
+
+- **Send now as its own job** — it goes to Smartling immediately, in a job of
+  its own. This is the default.
+- **Start a new order…** — it is held in a new order, under a name you give.
+  Nothing reaches Smartling until someone sends the order.
+- **Add to an open order…** — it joins an order someone has already opened.
+
+An order holds pages until they are sent together, which keeps related content
+in one job and lets someone review the batch first. A page submitted together
+with its subtree has to go into an order, since sending it now would make a
+separate job for every page beneath it.
+
+Orders are listed under "Smartling orders" in the admin menu. Open one to see
+what it holds, set its due date and notes, and send it.
 
 ### Updating translations
 <!-- TODO -->
@@ -391,6 +414,18 @@ those checks runs the lock's query.
 
 ## How it works
 <!-- TODO -->
+
+### Submitting for translation
+
+This plugin subclasses wagtail-localize's submit-for-translation views for
+pages and snippets. It registers the subclasses at the same admin paths and
+ahead of wagtail-localize, so the Translate buttons reach them. The subclasses
+change the confirmation message. Content that joined an order has not reached
+Smartling yet.
+
+If your project redefines those wagtail-localize views, subclass
+`SmartlingSubmitTranslationMixin` from `wagtail_localize_smartling.views` to
+combine the two.
 
 ## Workflow
 

@@ -14,7 +14,7 @@ from django.contrib.auth.models import Group, Permission
 from django.utils import timezone
 from responses import matchers
 from wagtail.coreutils import get_supported_content_language_variant
-from wagtail.models import Locale, Page
+from wagtail.models import GroupPagePermission, Locale, Page
 from wagtail_localize.models import LocaleSynchronization
 
 from wagtail_localize_smartling.api.client import client
@@ -57,6 +57,22 @@ def locales(settings):
 
 
 @pytest.fixture()
+def smartling_logs(caplog):
+    """
+    pytest's caplog, holding the log records this library's own logger emitted.
+
+    The test settings give that logger its own handler and propagate=False, so
+    the records never reach the root logger, where pytest attaches caplog's handler.
+    """
+    package_logger = logging.getLogger("wagtail_localize_smartling")
+    package_logger.addHandler(caplog.handler)
+    try:
+        yield caplog
+    finally:
+        package_logger.removeHandler(caplog.handler)
+
+
+@pytest.fixture()
 def root_page():
     return Page.objects.filter(depth=1).get()
 
@@ -96,6 +112,25 @@ def editor_user():
     assert group is not None, "No group holds both submit_translation and change_order"
 
     user = UserFactory(is_superuser=False)
+    user.groups.add(group)
+    return user
+
+
+@pytest.fixture()
+def submitter_user(root_page):
+    """Someone who may send pages for translation and holds no order permission."""
+    user = UserFactory(is_superuser=False)
+    user.user_permissions.clear()
+    user.user_permissions.add(
+        Permission.objects.get(codename="access_admin"),
+        Permission.objects.get(codename="submit_translation"),
+    )
+    group = Group.objects.create(name="Page editors")
+    GroupPagePermission.objects.create(
+        group=group,
+        page=root_page,
+        permission=Permission.objects.get(codename="change_page"),
+    )
     user.groups.add(group)
     return user
 
@@ -366,22 +401,6 @@ def smartling_get_batch_status__not_found(responses, settings, smartling_auth):
         )
 
     return add_missing_batch_response
-
-
-@pytest.fixture()
-def smartling_logs(caplog):
-    """
-    The records the library's own logger emitted during the test.
-
-    The test settings give that logger its own handler and propagate=False, so
-    the records never reach the root logger caplog listens on.
-    """
-    package_logger = logging.getLogger("wagtail_localize_smartling")
-    package_logger.addHandler(caplog.handler)
-    try:
-        yield caplog
-    finally:
-        package_logger.removeHandler(caplog.handler)
 
 
 @pytest.fixture()
