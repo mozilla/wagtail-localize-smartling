@@ -85,7 +85,11 @@ class JobForm(WagtailAdminModelForm):
             )
         self.fields["due_date"].help_text = due_date_help_text
 
-        open_orders = Order.objects.filter(submitted_at__isnull=True).annotate(page_count=Count("order_items"))
+        open_orders = (
+            Order.objects.filter(submitted_at__isnull=True)
+            .select_related("created_by")  # used in _describe_order
+            .annotate(page_count=Count("order_items"))
+        )
         if not self.user_can_view_orders:
             # Emptied rather than hidden: a posted order pk then matches no row
             # in the field's queryset.

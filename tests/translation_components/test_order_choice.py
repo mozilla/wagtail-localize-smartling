@@ -14,8 +14,10 @@ import pytest
 
 from bs4 import BeautifulSoup
 from django.contrib.auth.models import Permission, User
+from django.db import connection
 from django.forms.utils import ErrorDict
 from django.http import HttpResponse
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 from pytest_django.asserts import assertRedirects
@@ -26,7 +28,7 @@ from wagtail_localize.views import submit_translations
 from wagtail_localize_smartling import models as wls_models
 from wagtail_localize_smartling.forms import JobForm
 
-from testapp.factories import InfoPageFactory, TranslationSourceFactory
+from testapp.factories import InfoPageFactory, TranslationSourceFactory, UserFactory
 from tests.factories import JobFactory, OrderFactory, OrderItemFactory
 from tests.helpers import COMPONENT_PREFIX, build_submit_data, get_submit_url
 
@@ -282,6 +284,27 @@ def test_only_orders_still_open_are_offered(client, page, superuser):
     offered_orders = get_open_order_labels(response)
     assert len(offered_orders) == 1
     assert offered_orders[0].startswith("Still open — 0 pages,")
+
+
+def test_open_orders_db_query_counts(client, page, superuser):
+    """Every order's label names the user who opened it, which must not cost a query per order."""
+    OrderFactory(submitted_at=None, created_by=UserFactory(username="first-opener"))
+    client.force_login(superuser)
+
+    # The first request warms caches that outlive it, such as content types, so
+    # only a warm request's count is comparable.
+    client.get(get_submit_url(page))
+    with CaptureQueriesContext(connection) as one_order_offered:
+        client.get(get_submit_url(page))
+    for _ in range(4):
+        OrderFactory(submitted_at=None)
+    with CaptureQueriesContext(connection) as five_orders_offered:
+        response = client.get(get_submit_url(page))
+
+    offered_orders = get_open_order_labels(response)
+    assert len(offered_orders) == 5
+    assert any("opened by first-opener" in order for order in offered_orders)
+    assert len(five_orders_offered) == len(one_order_offered)
 
 
 def test_the_form_opens_when_an_open_order_has_no_creator(client, page, superuser):
