@@ -16,10 +16,10 @@ from wagtail_localize_smartling.locks import (
     PendingTranslationLock,
     get_in_flight_locales_for_instance,
     get_pending_translation_state,
-    get_pending_translation_states,
+    get_pending_translation_states_by_pk,
     is_blocked_by_pending_translation,
     is_in_flight_target,
-    prime_pending_translation_locks,
+    prefetch_pending_translation_locks,
 )
 from wagtail_localize_smartling.models import Job, JobFile, JobTranslation
 
@@ -649,13 +649,13 @@ def test_the_batched_state_costs_one_query(smartling_job_multi_locale, root_page
     pages = pages_of_every_shape(smartling_job_multi_locale, root_page)
 
     with django_assert_num_queries(1):
-        get_pending_translation_states(pages)
+        get_pending_translation_states_by_pk(pages)
 
 
 def test_the_batch_agrees_with_the_single_instance_query(smartling_job_multi_locale, root_page):
     pages = pages_of_every_shape(smartling_job_multi_locale, root_page)
 
-    states = get_pending_translation_states(pages)
+    states = get_pending_translation_states_by_pk(pages)
 
     assert len(states) == len(pages)
     for page in pages:
@@ -669,14 +669,14 @@ def test_the_batch_agrees_with_the_single_instance_query(smartling_job_multi_loc
     assert [language_codes(states[page.pk].locales) for page in pages] == [["de", "fr"], [], [], []]
 
 
-def test_priming_a_batch_costs_one_db_query(smartling_job_multi_locale, root_page, django_assert_num_queries):
+def test_prefetching_a_batch_costs_one_db_query(smartling_job_multi_locale, root_page, django_assert_num_queries):
     pages = pages_of_every_shape(smartling_job_multi_locale, root_page)
 
     with django_assert_num_queries(1):
-        prime_pending_translation_locks(pages[:2])
+        prefetch_pending_translation_locks(pages[:2])
 
     with django_assert_num_queries(1):
-        prime_pending_translation_locks(pages)
+        prefetch_pending_translation_locks(pages)
 
     with CaptureQueriesContext(connection) as queries:
         locks = [page.get_pending_translation_lock() for page in pages]
@@ -685,19 +685,19 @@ def test_priming_a_batch_costs_one_db_query(smartling_job_multi_locale, root_pag
     assert smartling_queries(queries) == []
 
 
-def test_priming_leaves_pages_without_the_mixin_alone(root_page, django_assert_num_queries):
+def test_prefetching_leaves_pages_without_the_mixin_alone(root_page, django_assert_num_queries):
     with django_assert_num_queries(0):
-        prime_pending_translation_locks([root_page])
+        prefetch_pending_translation_locks([root_page])
 
 
-def test_priming_no_lock_is_still_a_cache_hit(root_page, locales):
+def test_prefetching_no_lock_is_still_a_cache_hit(root_page, locales):
     """
     `None` is a real answer and has to be memoised as one. If the guard in
     get_pending_translation_lock() tested the attribute's truthiness rather than
     `hasattr`, every page with no Smartling history would cost a query again.
     """
     page = InfoPageFactory(parent=root_page, title="Never translated")
-    prime_pending_translation_locks([page])
+    prefetch_pending_translation_locks([page])
 
     with CaptureQueriesContext(connection) as queries:
         assert page.get_lock() is None
@@ -740,11 +740,11 @@ def test_is_blocked_by_pending_translation_answers_false_rather_than_raising(roo
     assert is_blocked_by_pending_translation(Page.objects.get(pk=unlocked.pk), regular_user) is False
 
 
-def test_is_blocked_by_pending_translation_no_db_queries_after_priming(
+def test_is_blocked_by_pending_translation_no_db_queries_after_prefetching(
     smartling_job_multi_locale, root_page, regular_user
 ):
     pages = [Page.objects.get(pk=page.pk) for page in pages_of_every_shape(smartling_job_multi_locale, root_page)]
-    prime_pending_translation_locks(pages)
+    prefetch_pending_translation_locks(pages)
 
     with CaptureQueriesContext(connection) as queries:
         answers = [is_blocked_by_pending_translation(page, regular_user) for page in pages]
