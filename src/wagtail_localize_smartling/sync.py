@@ -212,6 +212,15 @@ def sync_job(job_id: int) -> None:
         # mark when a failure has become permanent.
         retrying_has_stopped = job.sync_blocked and not was_blocked
 
+        if retrying_has_stopped and job.batch_uid:
+            try:
+                _cancel_files_the_batch_will_never_get(job)
+            except Exception:
+                # The failure above is already recorded and is what the caller
+                # is waiting for, so a cleanup that cannot reach Smartling must
+                # not replace it.
+                logger.exception("Could not close batch %s of job %s", job.batch_uid, job)
+
         # Past the limit the job keeps being swept but stops being announced:
         # a job that fails every sweep would otherwise alert every sweep. The
         # attempt that blocks the job is announced whatever the count, because
@@ -534,6 +543,50 @@ def _upload_files_to_batch(job: "Job", job_files: list["JobFile"], *, batch_uid:
     for job_file in job_files:
         file_uri = client.upload_file_to_job_batch(job_file=job_file, batch_uid=batch_uid)
         _record_file_uri(job, job_file, file_uri)
+
+
+def _cancel_files_the_batch_will_never_get(job: "Job") -> None:
+    """
+    Tell the job's batch about the files its stopped push will never upload.
+
+    A batch executes only once every file it declared is uploaded or cancelled,
+    so without this the batch stays open until Smartling deletes it.
+    """
+    try:
+        batch = client.get_batch_status(job=job, batch_uid=job.batch_uid)
+    except SmartlingBatchNotFound:
+        # A batch Smartling no longer has is waiting for nothing.
+        logger.info("Batch %s of job %s is gone, so it needs no cancellations", job.batch_uid, job)
+        return
+
+    if batch["status"] in (BATCH_STATUS_EXECUTING, BATCH_STATUS_COMPLETED):
+        # An executing batch has every declared file resolved already, and a
+        # completed one is holding nothing open.
+        return
+
+    file_uris_the_batch_has = {item["fileUri"] for item in batch["files"]}
+    for job_file in job.files.filter(file_uri=""):
+        file_uri = client.get_file_uri_for_job_file(job_file=job_file)
+        # A file the batch has an item for is already resolved, so the batch
+        # is not waiting for it.
+        if file_uri in file_uris_the_batch_has:
+            continue
+        try:
+            client.cancel_batch_file(
+                job=job,
+                batch_uid=job.batch_uid,
+                file_uri=file_uri,
+                reason=f"{job.name} stopped sending files to this batch.",
+            )
+        except SmartlingBatchNotFound:
+            logger.info("Batch %s of job %s went away mid-cleanup", job.batch_uid, job)
+            return
+        except Exception:
+            # One file Smartling refuses must not cost the others their
+            # cancellation, since any one of them can hold the batch open.
+            logger.exception("Could not cancel %s in batch %s of job %s", file_uri, job.batch_uid, job)
+        else:
+            logger.info("Cancelled %s in batch %s of job %s", file_uri, job.batch_uid, job)
 
 
 def _record_batch_uid(job: "Job", batch_uid: str) -> None:
