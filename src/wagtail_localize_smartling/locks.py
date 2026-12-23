@@ -29,7 +29,7 @@ else:
 class PendingTranslationState:
     # The locales this instance is the source for, that still have work at Smartling.
     locales: list
-    # This instance's own Locale, when it is itself an in-flight target.
+    # This instance's Locale, when it is itself an in-flight target.
     target_locale: "Locale | None" = None
 
     @property
@@ -37,8 +37,7 @@ class PendingTranslationState:
         return self.target_locale is not None
 
 
-def _rows_for(object_ids, locale_ids):
-    """The pending JobTranslation rows for `object_ids`, touching `locale_ids`."""
+def _get_pending_job_translations(object_ids, locale_ids):
     own_file_was_never_sent = JobFile.objects.filter(
         job=OuterRef("job"),
         translation_source=OuterRef("translation__source"),
@@ -54,15 +53,14 @@ def _rows_for(object_ids, locale_ids):
         )
         .exclude(Q(job__sync_blocked=True) & (Q(job__translation_job_uid="") | Q(Exists(own_file_was_never_sent))))
         .select_related("translation__source", "translation__target_locale")
-        # The content_json has a lot of data, and is currently not used, so we
-        # defer it.
+        # content_json is large and nothing that reads these rows touches it.
         .defer("translation__source__content_json")
         # PendingTranslationLock.locale_names depends on this ordering.
         .order_by("translation__target_locale__language_code")
     )
 
 
-def _get_translation_state_from_rows(rows, locale_id):
+def _build_pending_translation_state(rows, locale_id):
     target_locale = None
     locales = {}
     for row in rows:
@@ -76,24 +74,24 @@ def _get_translation_state_from_rows(rows, locale_id):
 
 
 def get_pending_translation_state(instance):
-    return _get_translation_state_from_rows(
-        _rows_for([instance.translation_key], {instance.locale_id}), instance.locale_id
+    return _build_pending_translation_state(
+        _get_pending_job_translations([instance.translation_key], {instance.locale_id}), instance.locale_id
     )
 
 
-def get_pending_translation_states(instances):
-    """Return ``{pk: PendingTranslationState}`` for `instances`, in one query."""
+def get_pending_translation_states_by_pk(instances):
+    """Return the state of every instance, including those with nothing pending, in one query."""
     instances = list(instances)
 
     rows_by_key = defaultdict(list)
-    for row in _rows_for(
+    for row in _get_pending_job_translations(
         {instance.translation_key for instance in instances},
         {instance.locale_id for instance in instances},
     ):
         rows_by_key[row.translation.source.object_id].append(row)  # pyright: ignore[reportAttributeAccessIssue]
 
     return {
-        instance.pk: _get_translation_state_from_rows(rows_by_key.get(instance.translation_key, ()), instance.locale_id)
+        instance.pk: _build_pending_translation_state(rows_by_key.get(instance.translation_key, ()), instance.locale_id)
         for instance in instances
     }
 
@@ -250,14 +248,13 @@ class CombinedLockMixin(BaseLock):
         return context
 
 
-def _lock_from_state(instance, state):
-    """Build `instance`'s pending-translation lock from an already-fetched state."""
+def _build_pending_translation_lock(instance, state):
+    """Return ``None`` when `state` has nothing pending."""
     if state.target_locale is not None:
-        # Note: on a target page, this lock blocks unpublishing and
-        # submitting for moderation, but does not block editing, because
-        # wagtail-localize's before_edit_page hook overrides the edit view.
-        # Warning the user there is already handled by the
-        # smartling_edit_translation_message tag.
+        # On a target page this lock blocks unpublishing and submitting for
+        # moderation, but not editing, because wagtail-localize's
+        # before_edit_page hook overrides the edit view. The
+        # smartling_edit_translation_message tag already warns the editor there.
         return PendingTranslationLock(instance, [state.target_locale], is_target=True)
     if state.locales:
         return PendingTranslationLock(instance, state.locales)
@@ -295,19 +292,18 @@ class PendingTranslationLockMixin(_PageBase):
     _pending_translation_lock: "PendingTranslationLock | None"
 
     def get_pending_translation_lock(self) -> "PendingTranslationLock | None":
-        """The Smartling restriction on this page alone, without Wagtail's own locks."""
+        """The Smartling restriction on this page alone, without Wagtail's locks."""
         if not hasattr(self, "_pending_translation_lock"):
-            self._pending_translation_lock = _lock_from_state(self, get_pending_translation_state(self))
+            self._pending_translation_lock = _build_pending_translation_lock(self, get_pending_translation_state(self))
         return self._pending_translation_lock
 
 
-def _as_locked_page(page):
+def _get_pending_translation_lockable_page(page):
     """
-    Return `page` as the instance that carries the lock, or ``None``.
+    Return the specific instance `PendingTranslationLockMixin` is mixed into, or ``None``.
 
-    The mixin lives on a specific page class, while Wagtail hands listings and
-    bulk actions plain ``Page`` objects, so the specific instance has to be
-    resolved before the lock is reachable.
+    Wagtail hands listings and bulk actions plain ``Page`` objects, so the
+    specific instance has to be resolved before the lock is reachable.
     """
     if not isinstance(page, Page):
         # Avoid raising AttributeError when ``page`` is None or an int.
@@ -323,35 +319,36 @@ def _as_locked_page(page):
 
 def is_blocked_by_pending_translation(page, user):
     """Whether `user` is held back from changing `page` by its content being at Smartling."""
-    page = _as_locked_page(page)
-    if page is None:
+    lockable_page = _get_pending_translation_lockable_page(page)
+    if lockable_page is None:
         return False
-    lock = page.get_pending_translation_lock()
+    lock = lockable_page.get_pending_translation_lock()
     if lock is None:
         return False
     if user is None:
-        # If the user does not exist, we decide that the page is blocked for the
-        # (non-existent) user.
+        # UnpublishBulkAction.execute_action() defaults user to None to skip the
+        # permission check on descendants. With no user there is no
+        # can_bypass_pending_translation_lock() to ask, so the lock stands.
         return True
     return lock.for_user(user)
 
 
-def prime_pending_translation_locks(pages):
+def prefetch_pending_translation_locks(pages):
     """
     Set each page's memoised pending-translation lock from one query.
 
     `PendingTranslationLockMixin` memoises on ``_pending_translation_lock``, so
-    filling it ahead of time makes a later ``get_lock()`` free.
+    filling it ahead of time costs a later ``get_lock()`` no Smartling query.
     """
-    locked = []
+    lockable_pages = []
     for page in pages:
-        resolved = _as_locked_page(page)
-        if resolved is not None:
-            locked.append(resolved)
+        lockable_page = _get_pending_translation_lockable_page(page)
+        if lockable_page is not None:
+            lockable_pages.append(lockable_page)
 
-    if not locked:
+    if not lockable_pages:
         return
 
-    states = get_pending_translation_states(locked)
-    for page in locked:
-        page._pending_translation_lock = _lock_from_state(page, states[page.pk])
+    states_by_pk = get_pending_translation_states_by_pk(lockable_pages)
+    for page in lockable_pages:
+        page._pending_translation_lock = _build_pending_translation_lock(page, states_by_pk[page.pk])
