@@ -3,6 +3,7 @@ import pytest
 from rest_framework.exceptions import ValidationError
 
 from wagtail_localize_smartling.api.serializers import (
+    AddLocaleToJobResponseSerializer,
     UploadFileToBatchResponseSerializer,
 )
 
@@ -85,3 +86,16 @@ def test_UploadFileToBatchResponseSerializer__response_is_not_an_object():
 
     with pytest.raises(ValidationError):
         serializer.is_valid(raise_exception=True)
+
+
+def test_AddLocaleToJobResponseSerializer__success_body_without_a_data_key():
+    """Smartling leaves the `data` key out entirely on some endpoints."""
+    success_response = {
+        "response": {
+            "code": "SUCCESS",
+        }
+    }
+    serializer = AddLocaleToJobResponseSerializer(data=success_response)
+
+    assert serializer.is_valid(), serializer.errors
+    assert serializer.response_data is None
