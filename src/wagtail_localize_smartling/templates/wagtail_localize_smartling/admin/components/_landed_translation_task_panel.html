@@ -1,25 +1,9 @@
-{% load humanize %}
+{% load humanize wagtailadmin_tags %}
 {% if tasks %}
-<section class="w-panel" id="landed-translations" aria-labelledby="landed-translations-heading" data-panel="">
-    <div class="w-panel__header">
-        <a class="w-panel__anchor w-panel__anchor--prefix" href="#landed-translations" data-panel-anchor="" aria-labelledby="landed-translations-heading">
-            <svg class="icon icon-link w-panel__icon" aria-hidden="true"><use href="#icon-link"></use></svg>
-        </a>
-        <button class="w-panel__toggle" type="button" aria-label="Toggle section" aria-describedby="landed-translations-heading" data-panel-toggle="" aria-controls="landed-translations-content" aria-expanded="true">
-            <svg class="icon icon-placeholder w-panel__icon" aria-hidden="true"><use href="#icon-placeholder"></use></svg>
-        </button>
-            <h2 class="w-panel__heading " id="landed-translations-heading" data-panel-heading="">
-                <span data-panel-heading-text="">
-                    ⚠️ {{total_tasks|apnumber|capfirst}} translation{{total_tasks|pluralize}} must be published
-                </span>
-            </h2>
-        <a class="w-panel__anchor w-panel__anchor--suffix" href="#landed-translations" aria-labelledby="landed-translations-heading">
-            <svg class="icon icon-link w-panel__icon" aria-hidden="true"><use href="#icon-link"></use></svg>
-        </a>
-        <div class="w-panel__divider"></div>
-    </div>
-
-    <div id="landed-translations-content" class="w-panel__content">
+{% fragment stripped as panel_heading %}
+    ⚠️ {{total_tasks|apnumber|capfirst}} translation{{total_tasks|pluralize}} must be published
+{% endfragment %}
+{% panel id="landed-translations" heading=panel_heading classname="w-panel--dashboard smartling-dashboard-panel" %}
         <div class="help-block help-info">
             <svg class="icon icon-help icon" aria-hidden="true"><use href="#icon-help"></use></svg>
             <p>
@@ -47,6 +31,5 @@
                 </strong>
             </a>
         {% endif %}
-    </div>
-</section>
+{% endpanel %}
 {% endif %}

@@ -6,9 +6,9 @@ from wagtail.admin.menu import MenuItem
 from wagtail.admin.staticfiles import versioned_static
 
 from . import admin_urls
-from .components import LandedTranslationsPanel
-from .models import Job
-from .permissions import job_permission_policy
+from .components import LandedTranslationsPanel, OpenOrdersPanel
+from .models import Job, Order
+from .permissions import job_permission_policy, order_permission_policy, user_may_see_orders
 from .settings import settings as smartling_settings
 from .views import (
     SmartlingResubmitJobView,
@@ -29,6 +29,7 @@ else:
     # Registering here stops Wagtail 8.0+ from auto-registering the viewset's
     # permission_policy, which it does with a RemovedInWagtail90Warning.
     register_permission_policy(Job, job_permission_policy, exact_class=True)
+    register_permission_policy(Order, order_permission_policy, exact_class=True)
 
 
 @hooks.register("register_admin_urls")  # pyright: ignore[reportOptionalCall]
@@ -81,6 +82,12 @@ def add_landed_translations_panel(request, panels):
     _group_name = smartling_settings.TRANSLATION_APPROVER_GROUP_NAME
     if _group_name in request.user.groups.all().values_list("name", flat=True):
         panels.append(LandedTranslationsPanel(max_to_show=smartling_settings.MAX_APPROVAL_TASKS_ON_DASHBOARD))
+
+
+@hooks.register("construct_homepage_panels")  # pyright: ignore[reportOptionalCall]
+def add_open_orders_panel(request, panels):
+    if user_may_see_orders(request.user):
+        panels.append(OpenOrdersPanel(user=request.user, max_to_show=smartling_settings.MAX_ORDERS_ON_DASHBOARD))
 
 
 @hooks.register("insert_global_admin_js")  # pyright: ignore[reportOptionalCall]

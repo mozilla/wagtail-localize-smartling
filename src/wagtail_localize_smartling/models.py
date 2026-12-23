@@ -429,12 +429,17 @@ class Order(models.Model):
         # first_synced_at with nulls first.
         return self.jobs.order_by("-pk").first()
 
+    @staticmethod
+    def latest_job_subquery() -> "QuerySet[Job]":
+        """The jobs of the order being annotated, newest first."""
+        # Ordered by pk, not by Job.Meta.ordering, which puts a job that never
+        # reached Smartling ahead of the one that replaced it.
+        return Job.objects.filter(order=OuterRef("pk")).order_by("-pk")
+
     @classmethod
     def annotate_state(cls, queryset: "QuerySet[Order]") -> "QuerySet[Order]":
         """Annotate an "annotated_state" field for the Orders in the queryset."""
-        # Ordered by pk, not by Job.Meta.ordering, which puts a job that never
-        # reached Smartling ahead of the one that replaced it.
-        latest_job = Job.objects.filter(order=OuterRef("pk")).order_by("-pk")
+        latest_job = cls.latest_job_subquery()
         # A pair is one page in one target locale
         page_locale_pairs = JobTranslation.objects.filter(job__order=OuterRef("pk"))
         landed_page_locale_pairs = page_locale_pairs.filter(imported_at__isnull=False)
@@ -443,7 +448,7 @@ class Order(models.Model):
             latest_job_push_is_blocked=Subquery(
                 latest_job.annotate(
                     push_is_blocked=ExpressionWrapper(
-                        Q(sync_blocked=True) & Job.push_is_incomplete_condition(),
+                        Job.push_is_blocked_condition(),
                         output_field=models.BooleanField(),
                     )
                 ).values("push_is_blocked")[:1]
@@ -913,6 +918,21 @@ class Job(SyncedModel):
         job_files = JobFile.objects.filter(job=OuterRef("pk"))
         return Q(translation_job_uid="") | ~Q(Exists(job_files)) | Q(Exists(job_files.filter(file_uri="")))
 
+    @property
+    def push_is_blocked(self) -> bool:
+        """Whether this send gave up with pages still to go to Smartling."""
+        return self.sync_blocked and self.push_is_incomplete
+
+    @staticmethod
+    def push_is_blocked_condition() -> Q:
+        """
+        A database-version of the push_is_blocked property.
+
+        Blocking alone does not mean pages are still owed. A send can give
+        up once its last file has landed, and that job keeps being polled.
+        """
+        return Q(sync_blocked=True) & Job.push_is_incomplete_condition()
+
     def get_resend_scope(self) -> ResendScope:
         """
         Sort what this send never got back into what a new job carries and what it does not.
@@ -964,7 +984,7 @@ class Job(SyncedModel):
     @property
     def needs_a_new_job(self) -> bool:
         """Whether these translations can now only arrive via a new job."""
-        return self.status in UNTRANSLATED_STATUSES or (self.sync_blocked and self.push_is_incomplete)
+        return self.status in UNTRANSLATED_STATUSES or self.push_is_blocked
 
     @property
     def can_be_sent_again(self) -> bool:
@@ -1170,9 +1190,8 @@ class Job(SyncedModel):
                 files__content_hash=content_hash,
                 status__in=UNSYNCED_OR_PENDING_STATUSES,
             )
-            # Exclude Jobs that are blocked with something still to send:
-            # what never reached Smartling cannot come back from it.
-            .exclude(models.Q(sync_blocked=True) & (models.Q(translation_job_uid="") | models.Q(files__file_uri="")))
+            # What never reached Smartling cannot come back from it.
+            .exclude(Job.push_is_blocked_condition())
             .prefetch_related("translations", "files")
             .distinct()
             # A job that carries other pages belongs to a different order.

@@ -28,14 +28,13 @@ from wagtail_localize.views.submit_translations import (
 from .components import LandedTranslationsPanel
 from .forms import ResubmitOrderForm
 from .models import Job, NothingToTranslateError, Order, Project, ResendScope
-from .permissions import job_permission_policy, user_may_resubmit
+from .permissions import job_permission_policy, order_permission_policy, user_may_resubmit
 from .templatetags.wagtail_localize_smartling_admin_tags import smartling_job_url
 from .utils import (
     format_smartling_project_url,
     get_wagtail_source_locale,
     suggest_source_locale,
 )
-from .viewsets import OrderPermissionPolicy
 
 
 logger = logging.getLogger(__name__)
@@ -300,7 +299,7 @@ class SmartlingSubmitTranslationMixin(SubmitTranslationView if TYPE_CHECKING els
             return super().get_success_message(locales)  # pyright: ignore[reportAttributeAccessIssue]
 
         message = self.get_order_success_message(order)
-        if not OrderPermissionPolicy(Order).user_has_permission_for_instance(self.request.user, "change", order):
+        if not order_permission_policy.user_has_permission_for_instance(self.request.user, "change", order):
             return f"{message} {gettext('Someone who manages Smartling orders will need to send it.')}"
 
         return format_html(

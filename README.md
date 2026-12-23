@@ -246,7 +246,9 @@ integrates with the Smartling translation platform.
     this after the first deployment, as a data migration bootstraps the Group.
 
     You can also control how many tasks are shown on the dashboard
-    via the `MAX_APPROVAL_TASKS_ON_DASHBOARD` setting.
+    via the `MAX_APPROVAL_TASKS_ON_DASHBOARD` setting, and how many orders the
+    Smartling orders panel shows in each of its groups via
+    `MAX_ORDERS_ON_DASHBOARD`.
 
     ----
 
@@ -317,8 +319,14 @@ goes to Smartling and when:
   each order holds.
 - `wagtail_localize_smartling.change_order` — edit an order and send it to
   Smartling. An order that has already been sent can no longer be changed.
+  Holding it also shows everything `view_order` shows.
 - `wagtail_localize_smartling.delete_order` — discard an order that has not
   been sent.
+
+Either `view_order` or `change_order` lets someone see the open orders: on the
+dashboard panel, and in the submit-for-translation form's "Add to an open
+order…" option. Without one, that form offers only "Send now as its own job"
+and "Start a new order…".
 
 Django also creates `wagtail_localize_smartling.add_order`. Granting it does
 nothing. An order is opened from the submit-for-translation form of the first
@@ -336,6 +344,7 @@ plugin asks how the content should reach Smartling:
 - **Start a new order…** — it is held in a new order, under a name you give.
   Nothing reaches Smartling until someone sends the order.
 - **Add to an open order…** — it joins an order someone has already opened.
+  This option needs `view_order` or `change_order`.
 
 An order holds pages until they are sent together, which keeps related content
 in one job and lets someone review the batch first. A page submitted together
@@ -344,6 +353,24 @@ separate job for every page beneath it.
 
 Orders are listed under "Smartling orders" in the admin menu. Open one to see
 what it holds, set its due date and notes, and send it.
+
+### Wagtail dashboard
+The Wagtail dashboard shows a panel for anyone holding `view_order` or
+`change_order`. It lists:
+
+- **Open orders** — not sent yet. They link to the order's edit screen, or to
+  its read-only screen for someone without `change_order`.
+- **Needs sending again** — the last send stopped before Smartling had
+  everything, and nothing retries it. Only a person can act on these.
+- **Stuck, still retrying** — the last sync did not finish, but the next sweep
+  will try again, so these may clear on their own.
+
+A send that failed once Smartling had the job keeps a healthy status in the
+order listing and on the order's own screen, so for those orders the panel is
+the only place the failure is reported.
+
+The panel is hidden entirely when all three groups are empty, and shows at most
+`MAX_ORDERS_ON_DASHBOARD` orders in each.
 
 ### Updating translations
 <!-- TODO -->
