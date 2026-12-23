@@ -693,8 +693,8 @@ def test_priming_leaves_pages_without_the_mixin_alone(root_page, django_assert_n
 def test_priming_no_lock_is_still_a_cache_hit(root_page, locales):
     """
     `None` is a real answer and has to be memoised as one. If the guard in
-    get_pending_translation_lock() tested truthiness rather than its sentinel,
-    every page with no Smartling history would cost a query again.
+    get_pending_translation_lock() tested the attribute's truthiness rather than
+    `hasattr`, every page with no Smartling history would cost a query again.
     """
     page = InfoPageFactory(parent=root_page, title="Never translated")
     prime_pending_translation_locks([page])

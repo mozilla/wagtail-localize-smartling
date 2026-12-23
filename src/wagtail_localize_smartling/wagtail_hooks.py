@@ -32,9 +32,9 @@ else:
     register_permission_policy(Job, job_permission_policy, exact_class=True)
 
 
-# Registered by call rather than by decorator, because `order` is important. The
-# bulk-action registry keys on action_type and keeps the last hook it is given,
-# and hooks are sorted by `order`.
+# Registered at order 100 so this action replaces Wagtail's, which registers at
+# the default order 0. The bulk-action registry keys on action_type and keeps
+# the last hook it is given, and get_hooks() sorts by order.
 hooks.register("register_bulk_action", PendingTranslationUnpublishBulkAction, order=100)
 
 

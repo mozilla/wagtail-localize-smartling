@@ -60,7 +60,7 @@ def item_pks(context_items):
 
 
 def message_strings(response):
-    # Wagtail messages without whitespace around the text.
+    # Wagtail renders its messages through a template that pads them with newlines.
     return [str(message).strip() for message in response.context["messages"]]
 
 
@@ -139,7 +139,7 @@ def test_the_rest_of_a_batch_is_unpublished(client, page_editor_and_locker, root
 def test_a_translated_page_is_blocked(client, page_editor_and_locker, smartling_job):
     translation = smartling_job.translations.get()
     # save_target() leaves the translation as a draft while its job is still
-    # outstanding, and an unpublished page is not what this is about.
+    # outstanding, and can_unpublish() refuses a page that is not live.
     translation.save_target(publish=False)
     target = translation.get_target_instance()
     target.save_revision().publish()
@@ -167,8 +167,8 @@ def test_pages_without_the_mixin_are_left_alone(
     assert is_live(source_page_of_smartling_job) is True
     # The plain page has no Smartling lock to find, so it is unpublished.
     assert is_live(plain) is False
-    # The root page is refused by can_unpublish() before any lock is consulted,
-    # so it proves this does not raise on a bare Page, not anything about locks.
+    # can_unpublish() refuses the root page before any lock is consulted, so
+    # this only shows that a bare Page does not raise.
     assert is_live(root_page) is True
 
 

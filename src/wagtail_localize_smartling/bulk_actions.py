@@ -31,9 +31,9 @@ class PendingTranslationBulkActionMixin:
 
         blocked = [page for page in context["items_with_no_access"] if self._is_blocked(page)]
         if blocked:
-            # Wagtail's own wording is "You don't have permission to unpublish
-            # this page", which does not say why. This reaches the confirmation
-            # screen through the messages block in `wagtailadmin/base.html`.
+            # Wagtail's wording, "You don't have permission to unpublish this
+            # page", does not say why. The warning reaches the confirmation
+            # screen through the `messages` div in `wagtailadmin/base.html`.
             messages.warning(
                 self.request,  # pyright: ignore[reportAttributeAccessIssue]
                 self.get_pending_translation_warning(blocked),
@@ -41,7 +41,7 @@ class PendingTranslationBulkActionMixin:
         return objects, context
 
     def _is_blocked(self, page):
-        """Whether Smartling is what stops this user from acting on `page`."""
+        """Whether the pending-translation lock holds this user back from `page`."""
         return is_blocked_by_pending_translation(
             page,
             self.request.user,  # pyright: ignore[reportAttributeAccessIssue]

@@ -29,7 +29,7 @@ else:
 class PendingTranslationState:
     # The locales this instance is the source for, that still have work at Smartling.
     locales: list
-    # This instance's own Locale, when it is itself an in-flight target.
+    # This instance's Locale, when it is itself an in-flight target.
     target_locale: "Locale | None" = None
 
     @property
@@ -54,8 +54,7 @@ def _rows_for(object_ids, locale_ids):
         )
         .exclude(Q(job__sync_blocked=True) & (Q(job__translation_job_uid="") | Q(Exists(own_file_was_never_sent))))
         .select_related("translation__source", "translation__target_locale")
-        # The content_json has a lot of data, and is currently not used, so we
-        # defer it.
+        # content_json is large and nothing that reads these rows touches it.
         .defer("translation__source__content_json")
         # PendingTranslationLock.locale_names depends on this ordering.
         .order_by("translation__target_locale__language_code")
@@ -253,11 +252,10 @@ class CombinedLockMixin(BaseLock):
 def _lock_from_state(instance, state):
     """Build `instance`'s pending-translation lock from an already-fetched state."""
     if state.target_locale is not None:
-        # Note: on a target page, this lock blocks unpublishing and
-        # submitting for moderation, but does not block editing, because
-        # wagtail-localize's before_edit_page hook overrides the edit view.
-        # Warning the user there is already handled by the
-        # smartling_edit_translation_message tag.
+        # On a target page this lock blocks unpublishing and submitting for
+        # moderation, but not editing, because wagtail-localize's
+        # before_edit_page hook overrides the edit view. The
+        # smartling_edit_translation_message tag already warns the editor there.
         return PendingTranslationLock(instance, [state.target_locale], is_target=True)
     if state.locales:
         return PendingTranslationLock(instance, state.locales)
@@ -295,7 +293,7 @@ class PendingTranslationLockMixin(_PageBase):
     _pending_translation_lock: "PendingTranslationLock | None"
 
     def get_pending_translation_lock(self) -> "PendingTranslationLock | None":
-        """The Smartling restriction on this page alone, without Wagtail's own locks."""
+        """The Smartling restriction on this page alone, without Wagtail's locks."""
         if not hasattr(self, "_pending_translation_lock"):
             self._pending_translation_lock = _lock_from_state(self, get_pending_translation_state(self))
         return self._pending_translation_lock
@@ -330,8 +328,9 @@ def is_blocked_by_pending_translation(page, user):
     if lock is None:
         return False
     if user is None:
-        # If the user does not exist, we decide that the page is blocked for the
-        # (non-existent) user.
+        # UnpublishBulkAction.execute_action() defaults user to None to skip the
+        # permission check on descendants. With no user there is no
+        # can_bypass_pending_translation_lock() to ask, so the lock stands.
         return True
     return lock.for_user(user)
 
@@ -341,7 +340,7 @@ def prime_pending_translation_locks(pages):
     Set each page's memoised pending-translation lock from one query.
 
     `PendingTranslationLockMixin` memoises on ``_pending_translation_lock``, so
-    filling it ahead of time makes a later ``get_lock()`` free.
+    filling it ahead of time costs a later ``get_lock()`` no Smartling query.
     """
     locked = []
     for page in pages:

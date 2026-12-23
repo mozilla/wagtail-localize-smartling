@@ -32,9 +32,9 @@ class UnlockedPage(Page):
     """
     A page model that deliberately does not use `PendingTranslationLockMixin`.
 
-    Most projects mix the lock into some page types only, so the lock's code has
-    to answer for a specific page model that does not carry it -- a different
-    case from the root page, which never resolves to a specific class at all.
+    A project mixes the lock into some page types and not others, so the lock's
+    code has to answer for a specific page class without the mixin. The root
+    page is a different case: its specific class is `Page` itself.
     """
 
 
