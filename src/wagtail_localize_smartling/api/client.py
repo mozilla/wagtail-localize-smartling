@@ -33,6 +33,7 @@ from .serializers import (
     AddLocaleToJobResponseSerializer,
     AddVisualContextToJobSerializer,
     AuthenticateResponseSerializer,
+    CancelBatchFileResponseSerializer,
     CreateBatchResponseSerializer,
     CreateJobResponseSerializer,
     ErrorResponseSerializer,
@@ -206,7 +207,7 @@ class SmartlingAPIClient:
     def _request(
         self,
         *,
-        method: Literal["GET", "POST"],
+        method: Literal["GET", "POST", "PUT"],
         path: str,
         response_serializer_class: type[ResponseSerializer | NullDataResponseSerializer],
         send_headers: bool = True,
@@ -419,6 +420,30 @@ class SmartlingAPIClient:
         except FailedResponse as e:
             # This endpoint reports a missing batch as a validation error, not
             # with the NOT_FOUND_ERROR code the jobs endpoints use.
+            if any(error["key"] == "batch.not.found" for error in e.errors):
+                raise BatchNotFound(f"Batch {batch_uid} not found") from e
+            else:
+                raise
+
+    def cancel_batch_file(self, *, job: "Job", batch_uid: str, file_uri: str, reason: str) -> None:
+        """
+        Tell a batch that a file will never be uploaded, so it can finish without it.
+
+        A batch executes once every file it declared is either uploaded or
+        cancelled. Smartling refuses the cancellation for a file it has already
+        taken, and for a batch that has moved on; the caller decides what to
+        make of that.
+        """
+        try:
+            self._request(
+                method="PUT",
+                path=f"/job-batches-api/v2/projects/{quote(job.project.project_id)}/batches/{quote(batch_uid)}",
+                response_serializer_class=CancelBatchFileResponseSerializer,
+                json={"action": "CANCEL_FILE", "fileUri": file_uri, "reason": reason},
+            )
+        except FailedResponse as e:
+            # A missing batch arrives as a validation error here too, not with
+            # the NOT_FOUND_ERROR code the jobs endpoints use.
             if any(error["key"] == "batch.not.found" for error in e.errors):
                 raise BatchNotFound(f"Batch {batch_uid} not found") from e
             else:
