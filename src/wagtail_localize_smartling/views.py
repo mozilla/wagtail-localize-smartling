@@ -26,13 +26,14 @@ from wagtail_localize.views.submit_translations import (
 )
 
 from .components import LandedTranslationsPanel
-from .forms import ResubmitOrderForm
+from .forms import JobForm, ResubmitOrderForm
 from .models import Job, NothingToTranslateError, Order, Project, ResendScope
 from .permissions import job_permission_policy, order_permission_policy, user_may_resubmit
 from .templatetags.wagtail_localize_smartling_admin_tags import smartling_job_url
 from .utils import (
     format_smartling_project_url,
     get_wagtail_source_locale,
+    subtree_pages_arrive_later,
     suggest_source_locale,
 )
 
@@ -299,6 +300,14 @@ class SmartlingSubmitTranslationMixin(SubmitTranslationView if TYPE_CHECKING els
             return super().get_success_message(locales)  # pyright: ignore[reportAttributeAccessIssue]
 
         message = self.get_order_success_message(order)
+        if self._is_subtree_still_arriving():
+            message = "{} {}".format(
+                message,
+                gettext(
+                    "The pages in its subtree are being added in the background and will appear on the order shortly."
+                ),
+            )
+
         if not order_permission_policy.user_has_permission_for_instance(self.request.user, "change", order):
             return f"{message} {gettext('Someone who manages Smartling orders will need to send it.')}"
 
@@ -309,16 +318,29 @@ class SmartlingSubmitTranslationMixin(SubmitTranslationView if TYPE_CHECKING els
             gettext("Review and send the order."),
         )
 
+    def _is_subtree_still_arriving(self) -> bool:
+        """Whether this submission left a subtree for a worker to add to the order."""
+        if not subtree_pages_arrive_later():
+            return False
+
+        component_form = self._get_job_component_form()
+        return component_form is not None and component_form.is_subtree_included
+
+    def _get_job_component_form(self) -> JobForm | None:
+        """The job component's form, or None when that component is absent or was not cleaned."""
+        for component, _instance, form in self.components.components:
+            if component["model"] is Job:
+                # A disabled component is never cleaned, so it has no cleaned_data.
+                return form if hasattr(form, "cleaned_data") else None
+        return None
+
     def _get_joined_order(self) -> Order | None:
         """The order this object was just added to, or None if it was not."""
-        for component, _instance, form in self.components.components:
-            if component["model"] is not Job:
-                continue
-            # A disabled component is never cleaned, so it has no cleaned_data.
-            order = getattr(form, "cleaned_data", {}).get("order")
-            break
-        else:
+        component_form = self._get_job_component_form()
+        if component_form is None:
             return None
+
+        order = component_form.cleaned_data.get("order")
 
         # A new order is written only once a page joins it, so one still
         # unsaved means nothing joined it.

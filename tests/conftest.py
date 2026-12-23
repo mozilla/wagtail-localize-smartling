@@ -2,9 +2,10 @@ import dataclasses
 import json
 import logging
 
+from collections.abc import Callable
 from io import BytesIO
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import quote
 from zipfile import ZipFile
 
@@ -16,6 +17,7 @@ from responses import matchers
 from wagtail.coreutils import get_supported_content_language_variant
 from wagtail.models import GroupPagePermission, Locale, Page
 from wagtail_localize.models import LocaleSynchronization
+from wagtail_localize.views import submit_translations
 
 from wagtail_localize_smartling.api.client import client
 from wagtail_localize_smartling.api.types import (
@@ -33,6 +35,35 @@ from testapp.factories import UserFactory
 
 if TYPE_CHECKING:
     from wagtail_localize_smartling.models import Job
+
+
+@pytest.fixture()
+def background_worker_backend(settings) -> None:
+    """
+    WAGTAILLOCALIZE_JOBS pointing at a worker backend, so the app reports
+    subtree pages as still on their way.
+
+    This setting is what subtree_pages_arrive_later() reads. It does not
+    replace wagtail-localize's background object, which is built at import.
+    """
+    settings.WAGTAILLOCALIZE_JOBS = {"BACKEND": "wagtail_localize.tasks.DjangoRQJobBackend"}
+
+
+@pytest.fixture()
+def held_subtree_tasks(background_worker_backend, mocker) -> list[Callable[[], Any]]:
+    """
+    The subtree tasks wagtail-localize enqueues, held for the test to run.
+
+    Patching enqueue is what holds them back. The default backend runs them
+    inside the same request, leaving no window for the order to change.
+    """
+    held_tasks: list[Callable[[], Any]] = []
+    mocker.patch.object(
+        submit_translations.background,
+        "enqueue",
+        side_effect=lambda func, args, kwargs: held_tasks.append(lambda: func(*args, **kwargs)),
+    )
+    return held_tasks
 
 
 @pytest.fixture(autouse=True)

@@ -4,11 +4,13 @@ from typing import TYPE_CHECKING, Any, cast
 from django import forms
 from django.core.exceptions import ValidationError
 from django.db.models import Count
+from django.utils.html import format_html
 from django.utils.text import format_lazy
 from django.utils.timesince import timesince
 from django.utils.translation import gettext, ngettext
 from django.utils.translation import gettext_lazy as _
 from wagtail.admin.forms import WagtailAdminModelForm
+from wagtail.admin.staticfiles import versioned_static
 from wagtail.models import Page
 
 from .settings import settings as smartling_settings
@@ -117,15 +119,34 @@ class JobForm(WagtailAdminModelForm):
             # _describe_order gives each order a page count, so the subtree is
             # stated in the same terms.
             subtree_page_count = self.descendant_count + 1
-            self.fields["how_to_send_choice"].help_text = ngettext(
+            subtree_size_text = ngettext(
                 "This page and its subtree are %(count)s page.",
                 "This page and its subtree are %(count)s pages.",
                 subtree_page_count,
             ) % {"count": subtree_page_count}
+            # order-choice.js finds this note by its data-subtree-order-note attribute
+            # and unhides it once the subtree box is ticked.
+            # It is built here, not in JavaScript, so makemessages collects it.
+            subtree_note = _(
+                "The pages in a subtree go to Smartling together, as one order, so they "
+                "cannot be sent on their own. Send the order once every page has been collected."
+            )
+            self.fields["how_to_send_choice"].help_text = format_html(
+                '{} <span data-subtree-order-note role="status" hidden>{}</span>',
+                subtree_size_text,
+                subtree_note,
+            )
 
         # The "how_to_send_choice" field governs the fields below it, so it
         # should render before them.
         self.order_fields(["enabled", "how_to_send_choice", "new_order_name", "new_order_notes", "order", "due_date"])
+
+    @property
+    def media(self) -> forms.Media:
+        """The form's media, plus order-choice.js, which tailors the order fields to the "How to send this" choice."""
+        # A `class Media` body would resolve the path at import time, before
+        # collectstatic has run.
+        return super().media + forms.Media(js=[versioned_static("wagtail_localize_smartling/js/order-choice.js")])
 
     @cached_property
     def is_subtree_included(self) -> bool:

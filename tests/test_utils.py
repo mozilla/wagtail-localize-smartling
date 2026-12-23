@@ -122,3 +122,20 @@ def test_get_max_order_name_length_is_not_positive_when_the_prefix_fills_the_job
 
     # 170 - len("x" * 170") - len("-99")
     assert utils.get_max_order_name_length() <= 0
+
+
+@pytest.mark.django_db
+def test_subtree_pages_arrive_at_once_when_wagtaillocalize_jobs_is_not_set():
+    assert utils.subtree_pages_arrive_later() is False
+
+
+@pytest.mark.django_db
+def test_subtree_pages_arrive_at_once_when_the_immediate_backend_is_configured(settings):
+    settings.WAGTAILLOCALIZE_JOBS = {"BACKEND": "wagtail_localize.tasks.ImmediateBackend"}
+    assert utils.subtree_pages_arrive_later() is False
+
+
+@pytest.mark.django_db
+def test_subtree_pages_arrive_later_when_a_worker_backend_is_configured(settings):
+    settings.WAGTAILLOCALIZE_JOBS = {"BACKEND": "wagtail_localize.tasks.DjangoRQJobBackend"}
+    assert utils.subtree_pages_arrive_later() is True

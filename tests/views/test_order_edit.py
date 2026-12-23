@@ -487,3 +487,27 @@ def test_an_order_with_no_locale_ticked_offers_nothing_to_submit(client, superus
 
     assert "Submit to Smartling" not in content
     assert "No page in this order has a locale ticked" in content
+
+
+def test_the_draft_screen_says_subtree_pages_arrive_in_the_background(
+    client, superuser, root_page, background_worker_backend
+):
+    page = InfoPageFactory(parent=root_page, title="Firefox release notes")
+    order = draft_order_with_one_page(page, superuser)
+    client.force_login(superuser)
+
+    content = client.get(edit_url(order)).content.decode()
+
+    assert "Pages added as part of a subtree arrive in the background" in content
+
+
+def test_the_draft_screen_omits_the_subtree_notice_without_a_background_worker(client, superuser, root_page):
+    """Without a worker every page has joined before the screen can be opened."""
+    page = InfoPageFactory(parent=root_page, title="Firefox release notes")
+    order = draft_order_with_one_page(page, superuser)
+    client.force_login(superuser)
+
+    content = client.get(edit_url(order)).content.decode()
+
+    assert page.title in content
+    assert "arrive in the background" not in content

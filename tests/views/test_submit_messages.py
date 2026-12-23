@@ -22,7 +22,13 @@ from wagtail_localize_smartling.views import (
 
 from testapp.factories import InfoPageFactory, InfoSnippetFactory, UserFactory
 from tests.factories import OrderFactory
-from tests.helpers import COMPONENT_PREFIX, build_submit_data, get_submit_url
+from tests.helpers import (
+    COMPONENT_PREFIX,
+    add_child_pages,
+    build_submit_data,
+    get_snippet_submit_url,
+    get_submit_url,
+)
 
 
 pytestmark = pytest.mark.django_db
@@ -165,12 +171,12 @@ def test_a_snippet_added_to_an_order_is_reported_with_its_model_name(client, sup
     snippet = InfoSnippetFactory(content="Test snippet")
     order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
     client.force_login(superuser)
-    url = reverse(
-        "wagtail_localize:submit_snippet_translation",
-        kwargs={"app_label": "testapp", "model_name": "infosnippet", "pk": snippet.pk},
-    )
 
-    response = client.post(url, build_submit_data(snippet, how_to_send_choice="existing", order=order.pk), follow=True)
+    response = client.post(
+        get_snippet_submit_url(snippet),
+        build_submit_data(snippet, how_to_send_choice="existing", order=order.pk),
+        follow=True,
+    )
 
     content = get_messages_text(response)
     # The message names the snippet's model through _meta.verbose_name.
@@ -195,3 +201,80 @@ def test_the_submit_translation_urls_resolve_to_the_smartling_views(url_name, kw
     match = resolve(reverse(f"wagtail_localize:{url_name}", kwargs=kwargs))
 
     assert match.func.view_class is view_class
+
+
+def test_a_subtree_submission_says_the_rest_are_on_their_way(client, page, superuser, held_subtree_tasks):
+    order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
+    add_child_pages(page, count=3)
+    client.force_login(superuser)
+
+    response = client.post(
+        get_submit_url(page),
+        build_submit_data(page, include_subtree=True, how_to_send_choice="existing", order=order.pk),
+        follow=True,
+    )
+
+    content = get_messages_text(response)
+    assert "The pages in its subtree are being added in the background" in content
+    assert reverse("wagtail_localize_smartling_jobs:edit", args=(order.pk,)) in content
+
+
+def test_a_submitter_who_cannot_send_the_order_is_still_told_about_the_subtree(
+    client, page, order_reader_user, held_subtree_tasks
+):
+    order = OrderFactory(submitted_at=None, created_by=order_reader_user, name="WNP 157")
+    add_child_pages(page, count=3)
+    client.force_login(order_reader_user)
+
+    response = client.post(
+        get_submit_url(page),
+        build_submit_data(page, include_subtree=True, how_to_send_choice="existing", order=order.pk),
+        follow=True,
+    )
+
+    content = get_messages_text(response)
+    assert "The pages in its subtree are being added in the background" in content
+    assert "Someone who manages Smartling orders will need to send it." in content
+
+
+def test_a_single_page_submission_does_not_mention_a_subtree(client, page, superuser, background_worker_backend):
+    order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
+    add_child_pages(page, count=3)
+    client.force_login(superuser)
+
+    response = client.post(
+        get_submit_url(page), build_submit_data(page, how_to_send_choice="existing", order=order.pk), follow=True
+    )
+
+    assert order.order_items.count() == 1
+    assert "in its subtree" not in get_messages_text(response)
+
+
+def test_a_subtree_whose_pages_have_already_arrived_is_not_announced(client, page, superuser):
+    # Without a background worker the subtree is walked inside the request, so nothing is on its way.
+    order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
+    add_child_pages(page, count=3)
+    client.force_login(superuser)
+
+    response = client.post(
+        get_submit_url(page),
+        build_submit_data(page, include_subtree=True, how_to_send_choice="existing", order=order.pk),
+        follow=True,
+    )
+
+    assert "in its subtree" not in get_messages_text(response)
+    assert order.order_items.count() == 4
+
+
+def test_a_snippet_submission_never_mentions_a_subtree(client, superuser, background_worker_backend):
+    """A snippet has no descendants, so a forced include_subtree promises nothing."""
+    snippet = InfoSnippetFactory(content="Test snippet")
+    order = OrderFactory(submitted_at=None, created_by=superuser, name="WNP 157")
+    client.force_login(superuser)
+    # Ticked by hand: the snippet form has no such box.
+    data = build_submit_data(snippet, include_subtree=True, how_to_send_choice="existing", order=order.pk)
+
+    response = client.post(get_snippet_submit_url(snippet), data, follow=True)
+
+    assert order.order_items.count() == 1
+    assert "in its subtree" not in get_messages_text(response)

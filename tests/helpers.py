@@ -1,4 +1,4 @@
-"""Helpers for posting wagtail-localize's submit-for-translation form."""
+"""Helpers for posting wagtail-localize's submit-for-translation form, and for building the pages it submits."""
 
 from typing import Any
 
@@ -7,12 +7,30 @@ from wagtail.models import Locale, Page, TranslatableMixin
 
 from wagtail_localize_smartling import models as wls_models
 
+from testapp.factories import InfoPageFactory
+
 
 COMPONENT_PREFIX = f"component-{wls_models.Job._meta.db_table}"
 
 
+def add_child_pages(page: Page, count: int) -> None:
+    for index in range(count):
+        InfoPageFactory(parent=page, title=f"Child {index}")
+
+
 def get_submit_url(page: Page) -> str:
     return reverse("wagtail_localize:submit_page_translation", kwargs={"page_id": page.pk})
+
+
+def get_snippet_submit_url(snippet: TranslatableMixin) -> str:
+    return reverse(
+        "wagtail_localize:submit_snippet_translation",
+        kwargs={
+            "app_label": snippet._meta.app_label,
+            "model_name": snippet._meta.model_name,
+            "pk": snippet.pk,
+        },
+    )
 
 
 def build_submit_data(
