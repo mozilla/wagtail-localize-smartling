@@ -342,6 +342,9 @@ def test_get_or_create_adds_locales_to_unsynced_job(smartling_project, root_page
     assert Job.objects.count() == 1
     job.refresh_from_db()
     assert job.translations.count() == 2
+    # Adding a locale adds no file, so a resumed push still asks Smartling only
+    # about the files its batch declared.
+    assert job.files.count() == 1
     assert set(job.translations.all()) == {fr_translation, de_translation}
 
 

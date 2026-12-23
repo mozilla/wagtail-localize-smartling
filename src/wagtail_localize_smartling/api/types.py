@@ -118,6 +118,28 @@ class UploadFileToBatchResponseData(TypedDict):
     pass
 
 
+class BatchItemData(TypedDict):
+    fileUri: str
+    # Any string (rather than a Literal), so that a status Smartling adds later
+    # is waited for rather than failing the sync that read it. Smartling
+    # documents UPLOADING, UPLOADED, PROCESSING, COMPLETED, FAILED and CANCELED.
+    status: str
+    # Documented as a JSON string and empty for a file Smartling accepted, but
+    # sent as a list of key/message pairs too. A rejected file's errors reach
+    # the blocked job's last_sync_error, which the order's page shows.
+    errors: Any
+
+
+class GetBatchStatusResponseData(TypedDict):
+    # Any string (rather than a Literal), so that a status Smartling adds later
+    # is treated as a batch that still takes files rather than failing the sync
+    # that read it. Smartling documents DRAFT, ADDING_FILES, EXECUTING and COMPLETED.
+    status: str
+    files: list[BatchItemData]
+    # When the batch last changed. None when Smartling sends null or no date at all.
+    updatedDate: datetime | None
+
+
 class FileStatusResponseData(TypedDict):
     """Response data from GET /files-api/v2/projects/{projectId}/locales/{localeId}/file/status"""
 

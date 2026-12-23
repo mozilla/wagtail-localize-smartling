@@ -1,5 +1,6 @@
 import dataclasses
 import json
+import logging
 
 from io import BytesIO
 from pathlib import Path
@@ -10,6 +11,7 @@ from zipfile import ZipFile
 import pytest
 
 from django.contrib.auth.models import Group, Permission
+from django.utils import timezone
 from responses import matchers
 from wagtail.coreutils import get_supported_content_language_variant
 from wagtail.models import Locale, Page
@@ -302,6 +304,131 @@ def smartling_create_batch_for_job__error_response(responses, settings, smartlin
             }
         ),
     )
+
+
+# Tells "no updated date given" apart from an explicit None, which leaves the
+# date out of the response.
+UPDATED_DATE_NOT_GIVEN = object()
+
+
+@pytest.fixture()
+def smartling_get_batch_status(responses, settings, smartling_auth):
+    # Mock API request for reading a batch's status and its per-file items
+    project_id = settings.WAGTAIL_LOCALIZE_SMARTLING["PROJECT_ID"]
+
+    def add_batch_status_response(
+        *,
+        batch_uid: str,
+        status: str,
+        files: list[dict] | None = None,
+        updated_date=UPDATED_DATE_NOT_GIVEN,
+    ) -> None:
+        # A batch that changed just now is the ordinary case.
+        if updated_date is UPDATED_DATE_NOT_GIVEN:
+            updated_date = timezone.now()
+        data = {"status": status}
+        if files is not None:
+            data["files"] = files
+        if updated_date is not None:
+            data["updatedDate"] = updated_date.isoformat()
+        responses.add(
+            method="GET",
+            url=f"https://api.smartling.com/job-batches-api/v2/projects/{quote(project_id)}/batches/{batch_uid}",
+            body=json.dumps({"response": {"code": "SUCCESS", "data": data}}),
+        )
+
+    return add_batch_status_response
+
+
+@pytest.fixture()
+def smartling_get_batch_status__not_found(responses, settings, smartling_auth):
+    # Mock API request for a batch Smartling no longer has
+    project_id = settings.WAGTAIL_LOCALIZE_SMARTLING["PROJECT_ID"]
+
+    def add_missing_batch_response(*, batch_uid: str) -> None:
+        responses.add(
+            method="GET",
+            url=f"https://api.smartling.com/job-batches-api/v2/projects/{quote(project_id)}/batches/{batch_uid}",
+            body=json.dumps(
+                {
+                    "response": {
+                        "code": "VALIDATION_ERROR",
+                        "errors": [
+                            {
+                                "key": "batch.not.found",
+                                "message": f"Batch with uid={batch_uid} and projectId={project_id} not found.",
+                            }
+                        ],
+                    },
+                }
+            ),
+            status=404,
+        )
+
+    return add_missing_batch_response
+
+
+@pytest.fixture()
+def smartling_logs(caplog):
+    """
+    The records the library's own logger emitted during the test.
+
+    The test settings give that logger its own handler and propagate=False, so
+    the records never reach the root logger caplog listens on.
+    """
+    package_logger = logging.getLogger("wagtail_localize_smartling")
+    package_logger.addHandler(caplog.handler)
+    try:
+        yield caplog
+    finally:
+        package_logger.removeHandler(caplog.handler)
+
+
+@pytest.fixture()
+def smartling_cancel_batch_file(responses, settings, smartling_auth):
+    # Mock API request for telling a batch that a file will never be uploaded
+    project_id = settings.WAGTAIL_LOCALIZE_SMARTLING["PROJECT_ID"]
+    # Lets a test register the cancellation and still assert it never happened.
+    responses.assert_all_requests_are_fired = False
+
+    def add_cancel_batch_file_response(*, batch_uid: str = "test-batch-uid") -> None:
+        responses.add(
+            method="PUT",
+            url=f"https://api.smartling.com/job-batches-api/v2/projects/{quote(project_id)}/batches/{batch_uid}",
+            # Smartling sends no data key at all for this endpoint.
+            body=json.dumps({"response": {"code": "SUCCESS"}}),
+        )
+
+    return add_cancel_batch_file_response
+
+
+@pytest.fixture()
+def smartling_cancel_batch_file__error_response(responses, settings, smartling_auth):
+    # Mock API request for a cancellation Smartling refuses
+    project_id = settings.WAGTAIL_LOCALIZE_SMARTLING["PROJECT_ID"]
+    responses.assert_all_requests_are_fired = False
+
+    def add_refused_cancellation_response(
+        *,
+        batch_uid: str = "test-batch-uid",
+        key: str = "file.not.registered",
+        message: str = "File URI not registered in batch",
+    ) -> None:
+        responses.add(
+            method="PUT",
+            url=f"https://api.smartling.com/job-batches-api/v2/projects/{quote(project_id)}/batches/{batch_uid}",
+            body=json.dumps(
+                {
+                    "response": {
+                        "code": "VALIDATION_ERROR",
+                        "errors": [{"key": key, "message": message}],
+                    },
+                }
+            ),
+            status=400,
+        )
+
+    return add_refused_cancellation_response
 
 
 @pytest.fixture()

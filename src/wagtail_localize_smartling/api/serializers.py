@@ -142,6 +142,12 @@ class ErrorResponseSerializer(ResponseSerializer):
 
 
 class NullDataResponseSerializer(ResponseSerializer):
+    @cached_property
+    def response_data(self) -> dict[str, Any]:
+        # The data key can be missing altogether: validate_empty_values below
+        # short-circuits, so validated_data is the raw response body.
+        return self.validated_data["response"].get("data")
+
     _acceptable_codes_for_null_response = [
         # Subclasses should define what are acceptable response messages
         # based on the use-case. e.g.
@@ -276,6 +282,23 @@ class CreateBatchResponseSerializer(ResponseSerializer):
     batchUid = serializers.CharField()
 
 
+class BatchItemSerializer(serializers.Serializer):
+    fileUri = serializers.CharField()
+    status = serializers.CharField()
+    # Accepts any JSON, so a shape this code does not expect cannot fail the sync that reports it.
+    errors = serializers.JSONField(allow_null=True, default="")  # pyright: ignore[reportIncompatibleMethodOverride, reportAssignmentType, reportArgumentType]
+
+
+class GetBatchStatusResponseSerializer(ResponseSerializer):
+    # https://api-reference.smartling.com/#tag/Job-Batches-V2/operation/getJobBatchStatusV2
+    status = serializers.CharField()
+    # Smartling omits the key until the batch has a file to report on.
+    files = BatchItemSerializer(many=True, default=list)
+    # A batch Smartling describes without a date still reads, rather than
+    # failing the sync it was fetched for.
+    updatedDate = serializers.DateTimeField(default_timezone=UTC, allow_null=True, required=False, default=None)
+
+
 class UploadFileToBatchResponseSerializer(NullDataResponseSerializer):
     # https://api-reference.smartling.com/#tag/Job-Batches-V2/operation/uploadFileToJobBatchV2
     _acceptable_codes_for_null_response = [
@@ -299,4 +322,10 @@ class GetFileStatusResponseSerializer(ResponseSerializer):
 class AddLocaleToJobResponseSerializer(NullDataResponseSerializer):
     # https://api-reference.smartling.com/#tag/Jobs/operation/addLocaleToJob
     # The API returns data: None on success for this endpoint
+    _acceptable_codes_for_null_response = ["SUCCESS"]
+
+
+class CancelBatchFileResponseSerializer(NullDataResponseSerializer):
+    # https://api-reference.smartling.com/#tag/Job-Batches-V2/operation/processBatchActionV2
+    # The API returns no data key at all on success for this endpoint
     _acceptable_codes_for_null_response = ["SUCCESS"]
