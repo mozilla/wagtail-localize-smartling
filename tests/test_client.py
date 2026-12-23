@@ -379,6 +379,72 @@ def test_client__get_batch_status__batch_that_smartling_does_not_have(
     assert str(excinfo.value) == "Batch test-batch-uid not found"
 
 
+def test_client__cancel_batch_file__sends_the_cancel_action(
+    smartling_job: "Job",
+    smartling_cancel_batch_file,
+    responses,
+):
+    smartling_cancel_batch_file(batch_uid="test-batch-uid")
+
+    client.cancel_batch_file(
+        job=smartling_job,
+        batch_uid="test-batch-uid",
+        file_uri="job_1_ts_1.po",
+        reason="Job 1 stopped sending.",
+    )
+
+    cancellations = [call for call in responses.calls if call.request.method == "PUT"]
+    assert json.loads(cancellations[0].request.body) == {
+        "action": "CANCEL_FILE",
+        "fileUri": "job_1_ts_1.po",
+        "reason": "Job 1 stopped sending.",
+    }
+
+
+def test_client__cancel_batch_file__a_refused_cancellation_reaches_the_caller(
+    smartling_job: "Job",
+    smartling_cancel_batch_file__error_response,
+):
+    smartling_cancel_batch_file__error_response(
+        batch_uid="test-batch-uid",
+        key="batch.not.suitable",
+        message="Batch is not in suitable state",
+    )
+
+    with pytest.raises(FailedResponse) as excinfo:
+        client.cancel_batch_file(
+            job=smartling_job,
+            batch_uid="test-batch-uid",
+            file_uri="job_1_ts_1.po",
+            reason="no longer sending",
+        )
+
+    assert excinfo.value.status_code == 400
+    assert excinfo.value.code == "VALIDATION_ERROR"
+    assert excinfo.value.errors == [{"key": "batch.not.suitable", "message": "Batch is not in suitable state"}]
+
+
+def test_client__cancel_batch_file__a_batch_that_smartling_does_not_have(
+    smartling_job: "Job",
+    smartling_cancel_batch_file__error_response,
+):
+    smartling_cancel_batch_file__error_response(
+        batch_uid="test-batch-uid",
+        key="batch.not.found",
+        message="Batch not found",
+    )
+
+    with pytest.raises(BatchNotFound) as excinfo:
+        client.cancel_batch_file(
+            job=smartling_job,
+            batch_uid="test-batch-uid",
+            file_uri="job_1_ts_1.po",
+            reason="no longer sending",
+        )
+
+    assert str(excinfo.value) == "Batch test-batch-uid not found"
+
+
 def test_a_batch_status_failure_other_than_a_missing_batch_is_not_reported_as_missing(
     smartling_job: "Job",
     responses,
