@@ -420,8 +420,8 @@ refused in the page editor could still unpublish the page from a listing.
 
 This package therefore re-registers Wagtail's **Unpublish** bulk action for
 pages. The permission check then sees the Smartling restriction on the
-confirmation screen as well as on submit, and the screen says that Smartling is
-the reason, rather than only "You don't have permission to unpublish this page".
+confirmation screen as well as on submit. A warning on that screen names
+Smartling, rather than only "You don't have permission to unpublish this page".
 
 If your project registers its own Unpublish bulk action for pages, compose
 `PendingTranslationBulkActionMixin` onto it (or subclass
@@ -445,13 +445,12 @@ Subclassing on its own is not enough. The registry keys on the action type and
 keeps the last hook it is given, hooks are sorted by `order`, and this package
 registers at order 100.
 
-
-Only Wagtail's **Unpublish** bulk action consults any lock, so the others
-(publish, delete, move) are untouched here, as they are in the page editor.
-Elsewhere — in your own views, management commands, or another package — code
-holding plain `Page` objects should ask
-`is_blocked_by_pending_translation(page, user)` rather than `page.get_lock()`,
-for the same reason: the lock is only visible on the specific instance.
+Of Wagtail's page permission checks, only `can_unpublish()` and
+`can_submit_for_moderation()` consult a lock, so the publish, delete and move
+bulk actions are untouched here. Elsewhere — in your own views, management
+commands, or another package — code holding plain `Page` objects should ask
+`is_blocked_by_pending_translation(page, user)` rather than `page.get_lock()`.
+`page.get_lock()` on a plain `Page` never reaches the mixin.
 
 #### Querying the state directly
 
@@ -466,28 +465,29 @@ from wagtail_localize_smartling.locks import (
 
 get_in_flight_locales_for_instance(page)  # Locales this page is being translated into
 is_in_flight_target(page)  # Is this page the target of a translation still at Smartling?
-is_blocked_by_pending_translation(page, user)  # Is Smartling what stops this user changing it?
+is_blocked_by_pending_translation(page, user)  # Is a pending Smartling translation blocking this user?
 ```
 
 `is_blocked_by_pending_translation()` is the one to use on objects you did not
-load as a specific page. Given a plain `Page`, it answers properly — resolving
-the specific instance itself — which is what `page.get_lock()` cannot do. Given
-a page whose model does not use `PendingTranslationLockMixin`, or something
-that is not a page at all, including a translatable snippet, which this lock
-does not cover, it answers `False` rather than raising. It reports only the
-Smartling restriction, never Wagtail's own locks, so the two can be told apart.
+load as a specific page. It resolves the specific instance itself, which
+`page.get_lock()` cannot do. It answers `False` rather than raising for a page
+model that does not use `PendingTranslationLockMixin`, and for anything that is
+not a page, a translatable snippet included. It reports only the Smartling
+restriction, never Wagtail's locks, so the two can be told apart.
 
-A `user` of `None` — Wagtail's own "no permission check" idiom, as in
-`BulkAction.execute_action(objects, user=None)` — is answered as blocked, since
-no bypass can be established for a user who is not there. Pass the acting user
-to get a real answer.
+A `user` of `None` is answered as blocked.
+`UnpublishBulkAction.execute_action()` defaults `user` to `None` to skip the
+permission check on descendants. With no user there is no
+`can_bypass_pending_translation_lock()` to ask. Pass the acting user to get a
+real answer.
 
 A page using `PendingTranslationLockMixin` also answers
-`page.get_pending_translation_lock()`, which gives the Smartling restriction on
-its own, without Wagtail's locks folded in as `get_lock()` does. It is the
-method to reach for when composing `PendingTranslationBulkActionMixin` into
-your own bulk action. Note that it is only defined on the specific page class:
-call it on `page.specific_deferred`, not on a plain `Page`.
+`page.get_pending_translation_lock()`, which returns the Smartling restriction
+alone. `get_lock()` combines Wagtail's lock with it.
+`page.get_pending_translation_lock()` is the method to reach for when composing
+`PendingTranslationBulkActionMixin` into your own bulk action. It is only
+defined on the specific page class: call it on `page.specific_deferred`, not on
+a plain `Page`.
 
 #### Query cost in page listings
 

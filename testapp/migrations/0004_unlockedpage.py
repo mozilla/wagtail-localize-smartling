@@ -13,9 +13,9 @@ PAGE_MODEL = getattr(settings, "WAGTAIL_PAGE_MODEL", "wagtailcore.Page")
 class Migration(migrations.Migration):
     dependencies = [
         ("testapp", "0003_infosnippet"),
-        # The same wagtailcore migration 0001_initial depends on, rather than
-        # whichever one is newest locally: this app is installed across the
-        # whole supported Wagtail range.
+        # The same wagtailcore migration testapp's 0001_initial pins. Naming
+        # whichever one is newest locally would break the older Wagtail
+        # versions in the supported range, which do not have it.
         ("wagtailcore", "0093_uploadedfile"),
     ]
 

@@ -280,8 +280,8 @@ class BatchItemSerializer(serializers.Serializer):
     fileUri = serializers.CharField()
     status = serializers.CharField()
     # Only ever shown to a human, so take any shape rather than fail a sync
-    # over a diagnostic. Which rule the "" default trips depends on the
-    # djangorestframework-stubs version, so every candidate is listed.
+    # over a diagnostic. The field name shadows the `errors` property
+    # djangorestframework-stubs declares on Serializer. The default trips nothing.
     errors = serializers.JSONField(allow_null=True, default="")  # pyright: ignore[reportIncompatibleMethodOverride, reportAssignmentType, reportArgumentType]
 
 
