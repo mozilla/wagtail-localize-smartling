@@ -70,7 +70,7 @@ def test_client__get_job_details():
 
 
 def test_client__download_translations(smartling_job: "Job", smartling_translations_zip):
-    """The zip is fetched for one file of the job, under that file's own URI."""
+    """The zip is fetched for one file of the job, under that file's URI."""
     job_file = smartling_job.files.get()
     smartling_translations_zip(file_uri=job_file.file_uri, entries={f"fr/{job_file.file_uri}": 'msgid ""\nmsgstr ""\n'})
 
@@ -566,8 +566,6 @@ def test_client__get_file_status_for_locale(
 ):
     """Test getting file status for a specific locale."""
     job_file = smartling_job.files.get()
-    # Keyed on the file's own URI, which the smartling_job fixture deliberately
-    # makes different from the job's.
     smartling_get_file_status("fr", total_strings=10, completed_strings=8, file_uri=job_file.file_uri)
 
     result = client.get_file_status_for_locale(job_file=job_file, locale_id="fr")

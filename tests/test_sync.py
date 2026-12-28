@@ -458,27 +458,6 @@ class TestSyncJobClaim:
         job_file = job.files.get()
         assert job.sync_started_at is None
         assert job_file.file_uri == f"job_{job.pk}_ts_{job_file.translation_source_id}.po"
-        assert job.file_uri == job_file.file_uri
-
-    def test_the_file_uri_lands_on_the_job_and_on_the_file_together(
-        self, root_page, smartling_create_job, smartling_create_batch_for_job, responses, settings
-    ):
-        """The file_uri gets saved on the Job and JobFile, or neither."""
-        job = JobFactory(source_instance=root_page, unsynced=True)
-        register_file_upload_to_batch(responses, settings, succeeds=True)
-        save_the_job = Job.save
-
-        def fail_when_the_job_records_its_uri(self, *args, **kwargs):
-            if kwargs.get("update_fields") == ["file_uri"]:
-                raise OSError("boom")
-            return save_the_job(self, *args, **kwargs)
-
-        with patch.object(Job, "save", fail_when_the_job_records_its_uri), pytest.raises(SyncJobException):
-            sync_job(job.pk)
-
-        job.refresh_from_db()
-        assert job.file_uri == ""
-        assert job.files.get().file_uri == ""
 
     def test_a_job_already_being_pushed_is_left_alone(self, root_page, responses):
         claimed_at = timezone.now()
@@ -648,18 +627,6 @@ class TestInitialSyncIsResumable:
         assert batch["fileUris"] == [f"job_{job.pk}_ts_{pending.translation_source_id}.po"]
         assert len(get_batch_uploads_from_responses(responses)) == 1
 
-    def test_the_job_records_a_file_uri_for_downloading(
-        self, root_page, smartling_create_job, smartling_create_batch_for_job, responses, settings
-    ):
-        job = two_file_job(root_page, unsynced=True)
-        register_file_upload_to_batch(responses, settings, succeeds=True)
-        register_file_upload_to_batch(responses, settings, succeeds=True)
-
-        _initial_sync(job)
-
-        job.refresh_from_db()
-        assert job.file_uri == job.files.first().file_uri
-
     def test_a_first_push_announces_the_job(
         self, root_page, smartling_create_job, smartling_create_batch_for_job, responses, settings
     ):
@@ -809,9 +776,7 @@ class TestAPushResumesTheBatchItOpened:
         _initial_sync(job)
 
         pending.refresh_from_db()
-        job.refresh_from_db()
         assert pending.file_uri == file_uri
-        assert job.file_uri == file_uri
         assert get_batch_uploads_from_responses(responses) == []
 
     def test_a_file_the_batch_is_still_reading_is_left_for_the_next_sweep(
@@ -1185,8 +1150,6 @@ class TestPollingIsPerFile:
         job_files = list(job.files.order_by("pk"))
         finished_file = job_files.pop(finished_position)
         unfinished_file = job_files[0]
-        # Nor is there a job-level URI to reach either file by.
-        assert job.file_uri == ""
 
         smartling_get_file_status("fr", total_strings=10, completed_strings=10, file_uri=finished_file.file_uri)
         smartling_get_file_status("de", total_strings=10, completed_strings=4, file_uri=finished_file.file_uri)
@@ -1633,7 +1596,7 @@ class TestSyncFailureRecording:
 class TestAJobDeletedInSmartling:
     """Smartling answering "no such job" is an answer about the job, not a sync failure."""
 
-    def deleted_in_smartling(self):
+    def patch_smartling_job_as_deleted(self):
         return patch(
             "wagtail_localize_smartling.sync.client.get_job_details",
             side_effect=SmartlingJobNotFound("Job smartling-job-1 not found"),
@@ -1643,7 +1606,7 @@ class TestAJobDeletedInSmartling:
         job = JobFactory(source_instance=root_page, synced=True)
         job.files.update(file_uri="job.po")
 
-        with self.deleted_in_smartling():
+        with self.patch_smartling_job_as_deleted():
             sync_job(job.pk)
 
         job.refresh_from_db()
@@ -1653,7 +1616,7 @@ class TestAJobDeletedInSmartling:
         job = JobFactory(source_instance=root_page, synced=True)
         job.files.update(file_uri="job.po")
 
-        with self.deleted_in_smartling():
+        with self.patch_smartling_job_as_deleted():
             sync_job(job.pk)
 
         job.refresh_from_db()
@@ -1665,8 +1628,71 @@ class TestAJobDeletedInSmartling:
         job = JobFactory(source_instance=root_page, synced=True)
         job.files.update(file_uri="job.po")
 
-        with self.deleted_in_smartling():
+        with self.patch_smartling_job_as_deleted():
             sync_job(job.pk)
 
         job.refresh_from_db()
         assert job.needs_a_new_job is True
+
+
+class TestAJobIsPushedOnlyIfItHoldsFiles:
+    """
+    Deleting a page empties every job that was sent it, because the delete
+    cascades through the page's TranslationSource to the JobFile rows that
+    name that source.
+    """
+
+    def create_job_whose_page_was_deleted(self, root_page, **job_kwargs):
+        page = InfoPageFactory(parent=root_page, title="A page deleted after it was sent")
+        job = JobFactory(source_instance=page, **job_kwargs)
+        assert job.files.exists()
+        page.delete()
+        assert not job.files.exists()
+        return job
+
+    def patch_smartling_job_as_in_progress(self):
+        return patch(
+            "wagtail_localize_smartling.sync.client.get_job_details",
+            return_value={
+                "jobStatus": JobStatus.IN_PROGRESS,
+                "description": "",
+                "referenceNumber": "",
+                "dueDate": None,
+            },
+        )
+
+    def test_a_job_that_reached_smartling_is_polled(self, root_page):
+        job = self.create_job_whose_page_was_deleted(root_page, synced=True)
+
+        with self.patch_smartling_job_as_in_progress():
+            sync_job(job.pk)
+
+        job.refresh_from_db()
+        assert job.status == JobStatus.IN_PROGRESS
+        assert job.consecutive_sync_failures == 0
+        assert job.last_sync_error == ""
+        assert job.sync_blocked is False
+
+    def test_a_job_that_never_reached_smartling_is_left_alone(self, root_page, responses):
+        job = self.create_job_whose_page_was_deleted(root_page, unsynced=True)
+
+        sync_job(job.pk)
+
+        job.refresh_from_db()
+        assert [call.request.url for call in responses.calls] == []
+        assert job.translation_job_uid == ""
+        assert job.consecutive_sync_failures == 0
+        assert job.last_sync_error == ""
+        assert job.sync_blocked is False
+
+    def test_a_job_that_still_holds_files_is_pushed(
+        self, root_page, smartling_create_job, smartling_create_batch_for_job, responses, settings
+    ):
+        job = JobFactory(source_instance=root_page, unsynced=True)
+        register_file_upload_to_batch(responses, settings, succeeds=True)
+
+        sync_job(job.pk)
+
+        job.refresh_from_db()
+        assert job.translation_job_uid == "dummy_translation_job_uid"
+        assert job.files.exclude(file_uri="").count() == 1

@@ -18,6 +18,7 @@ PRE_ORDERS_MIGRATION = ("wagtail_localize_smartling", "0009_job_sync_started_at_
 POPULATE_ORDERS_MIGRATION = ("wagtail_localize_smartling", "0010_populate_orders")
 GRANT_ORDER_PERMISSIONS_MIGRATION = ("wagtail_localize_smartling", "0011_data_grant_order_permissions")
 GRANT_ORDER_VIEW_MIGRATION = ("wagtail_localize_smartling", "0013_data_grant_order_view_to_job_viewers")
+REMOVE_SINGLE_SOURCE_FIELDS_MIGRATION = ("wagtail_localize_smartling", "0017_remove_job_single_source_fields")
 
 
 def _build_pre_orders_job(state, **overrides):
@@ -219,6 +220,28 @@ def test_reversing_the_backfill_keeps_what_it_created(migrator, django_db_serial
     Job = forward.apps.get_model("wagtail_localize_smartling", "Job")
     assert Order.objects.count() == 1
     assert Job.objects.get().files.count() == 1
+
+
+@pytest.mark.django_db
+def test_a_job_from_before_orders_keeps_its_order_and_file_when_the_fields_are_removed(
+    migrator, django_db_serialized_rollback
+):
+    """The backfill's Order and JobFile outlive the Job fields they were copied from."""
+    single_source_fields = {"translation_source", "file_uri", "content_hash"}
+    old_state = migrator.apply_initial_migration(PRE_ORDERS_MIGRATION)
+    job = _build_pre_orders_job(old_state, file_uri="job_1_ts_1.po", content_hash="abc")
+    JobBeforeRemoval = old_state.apps.get_model("wagtail_localize_smartling", "Job")
+    assert single_source_fields <= {field.name for field in JobBeforeRemoval._meta.get_fields()}
+
+    new_state = migrator.apply_tested_migration(REMOVE_SINGLE_SOURCE_FIELDS_MIGRATION)
+
+    Job = new_state.apps.get_model("wagtail_localize_smartling", "Job")
+    migrated = Job.objects.get(pk=job.pk)
+    job_file = migrated.files.get()
+    assert migrated.order is not None
+    assert job_file.file_uri == "job_1_ts_1.po"
+    assert job_file.content_hash == "abc"
+    assert single_source_fields.isdisjoint(field.name for field in Job._meta.get_fields())
 
 
 @pytest.mark.django_db

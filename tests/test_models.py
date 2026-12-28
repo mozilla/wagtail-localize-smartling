@@ -46,7 +46,7 @@ def _second_page(root_page):
 
 
 def test_default_job_description(smartling_job: "Job"):
-    page = smartling_job.translation_source.get_source_instance()
+    page = smartling_job.files.get().translation_source.get_source_instance()
     assert smartling_job.description == f"Order: {page}\n\n- info page '{page}'"
 
 
@@ -305,12 +305,10 @@ def test_get_or_create_adds_locales_to_unsynced_job(smartling_project, root_page
     # Create an UNSYNCED job with fr locale
     job = Job.objects.create(
         project=smartling_project,
-        translation_source=translation_source,
         user=user,
         name="Test job",
         description="Test",
         reference_number="test",
-        content_hash=content_hash,
         status=JobStatus.UNSYNCED,
     )
     wls_models.JobFile.objects.create(job=job, translation_source=translation_source, content_hash=content_hash)
@@ -359,12 +357,10 @@ def test_get_or_create_adds_locales_to_draft_job(smartling_project, root_page, s
     now = timezone.now()
     job = Job.objects.create(
         project=smartling_project,
-        translation_source=translation_source,
         user=user,
         name="Test job",
         description="Test",
         reference_number="test",
-        content_hash=content_hash,
         status=JobStatus.DRAFT,
         translation_job_uid="test_job_uid",
         first_synced_at=now,
@@ -453,12 +449,10 @@ def test_a_locale_added_to_a_synced_job_is_recorded_on_its_order(
     job = Job.objects.create(
         project=smartling_project,
         order=order,
-        translation_source=translation_source,
         user=user,
         name="Test job",
         description="Test",
         reference_number="test",
-        content_hash=content_hash,
         status=JobStatus.DRAFT,
         translation_job_uid="test_job_uid",
         first_synced_at=now,
@@ -501,12 +495,10 @@ def test_get_or_create_creates_new_job_for_in_progress(smartling_project, root_p
     now = timezone.now()
     job = Job.objects.create(
         project=smartling_project,
-        translation_source=translation_source,
         user=user,
         name="Test job",
         description="Test",
         reference_number="test",
-        content_hash=content_hash,
         status=JobStatus.IN_PROGRESS,
         translation_job_uid="in_progress_job_uid",
         first_synced_at=now,
@@ -553,12 +545,10 @@ def test_get_or_create_no_action_when_all_locales_covered(smartling_project, roo
     # Create an UNSYNCED job with fr locale
     job = Job.objects.create(
         project=smartling_project,
-        translation_source=translation_source,
         user=user,
         name="Test job",
         description="Test",
         reference_number="test",
-        content_hash=content_hash,
         status=JobStatus.UNSYNCED,
     )
     wls_models.JobFile.objects.create(job=job, translation_source=translation_source, content_hash=content_hash)
@@ -660,12 +650,10 @@ def test_get_or_create_excluded_locale_not_added_to_existing_job(smartling_proje
     # Create an existing UNSYNCED job with fr
     job = Job.objects.create(
         project=smartling_project,
-        translation_source=translation_source,
         user=user,
         name="Test job",
         description="Test",
         reference_number="test",
-        content_hash=content_hash,
         status=JobStatus.UNSYNCED,
     )
     wls_models.JobFile.objects.create(job=job, translation_source=translation_source, content_hash=content_hash)
@@ -701,12 +689,10 @@ def test_a_job_blocked_before_it_reached_smartling_does_not_stop_a_replacement(s
     )
     blocked_job = Job.objects.create(
         project=smartling_project,
-        translation_source=translation_source,
         user=user,
         name="Blocked job",
         description="Blocked",
         reference_number="blocked",
-        content_hash=content_hash,
         status=JobStatus.UNSYNCED,
         sync_blocked=True,
     )
@@ -737,12 +723,10 @@ def test_a_job_blocked_with_an_unsent_file_does_not_stop_a_replacement(smartling
     now = timezone.now()
     blocked_job = Job.objects.create(
         project=smartling_project,
-        translation_source=translation_source,
         user=user,
         name="Half-pushed job",
         description="Half-pushed",
         reference_number="half-pushed",
-        content_hash=content_hash,
         status=JobStatus.AWAITING_AUTHORIZATION,
         translation_job_uid="half_pushed_job",
         first_synced_at=now,
