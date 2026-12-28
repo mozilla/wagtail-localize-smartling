@@ -5,17 +5,20 @@ The orders are posed in the database rather than driven through the sync code:
 every state this builds would otherwise need a real Smartling account to reach.
 """
 
+from collections.abc import Sequence
 from datetime import timedelta
 from io import StringIO
+from typing import NamedTuple
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
+from django.db.models import Model, Q
 from django.utils import timezone
 from wagtail.coreutils import get_supported_content_language_variant
-from wagtail.models import Locale, ModelLogEntry, Page, PageLogEntry
+from wagtail.models import Locale, Page, PageLogEntry, Site, get_page_models
 from wagtail_localize.models import (
     LocaleSynchronization,
     TranslatableObject,
@@ -42,8 +45,33 @@ from tests.factories import JobFactory, OrderFactory, ProjectFactory
 USERNAME = "admin"
 PASSWORD = "admin"  # noqa: S105
 
-HOSTNAME = "localhost"
-PORT = 8000
+
+class SiteIdentity(NamedTuple):
+    """What the default site answers to, read before the wipe and written back after it."""
+
+    hostname: str
+    port: int
+    site_name: str
+
+
+FRESH_SITE_IDENTITY = SiteIdentity(hostname="localhost", port=8000, site_name="Smartling dev site")
+
+
+def get_content_type_filter(content_models: Sequence[type[Model]]) -> Q:
+    """
+    Match rows whose content_type is one of these models', by app label and model name.
+
+    Not by the ids ContentType.objects.get_for_model gives: its cache outlives
+    the flush and restore this command's tests put the database through, and
+    then answers with an id another model now holds.
+    """
+    content_type_filter = Q()
+    for content_model in content_models:
+        content_type_filter |= Q(
+            content_type__app_label=content_model._meta.app_label,
+            content_type__model=content_model._meta.model_name,
+        )
+    return content_type_filter
 
 
 class Command(BaseCommand):
@@ -71,10 +99,12 @@ class Command(BaseCommand):
         call_command("createcachetable", verbosity=0)
 
         with transaction.atomic():
+            site_identity = self.get_default_site_identity()
             self.wipe()
             user = self.ensure_superuser()
             source_locale = self.ensure_locales()
             home = self.build_home(source_locale)
+            self.set_default_site(home, site_identity)
             project = ProjectFactory()
             self.build_orders(home=home, user=user, project=project)
             self.build_branch_with_children(home)
@@ -103,28 +133,44 @@ class Command(BaseCommand):
         self.stdout.write(
             self.style.WARNING(
                 "This deletes every page and every Smartling order in the database "
-                f"({Page.objects.filter(depth__gt=1).count()} pages, {Order.objects.count()} orders)."
+                f"({Page.objects.filter(depth__gt=1).count()} pages, {Order.objects.count()} orders). "
+                "The default site keeps its hostname, port and name; any other site "
+                "rooted on a deleted page goes with that page."
             )
         )
         return input("Type 'yes' to continue, or anything else to cancel: ") == "yes"
 
     def wipe(self) -> None:
         """
-        Empty the database of everything this command builds.
+        Delete the pages, orders, jobs and page translation records an earlier run left.
 
-        Jobs go before orders, because Job.order is on_delete=PROTECT.
+        The String rows it extracted stay. They are unique on locale and content
+        hash and got there through String.from_value, so the next run reuses
+        them instead of adding its own. Jobs go before orders, because
+        Job.order is on_delete=PROTECT.
         """
         # Deleted here, or a second run's database differs from a first run's:
         # PageLogEntry.page is DO_NOTHING with db_constraint=False, so deleting
         # a page leaves its log rows behind.
         PageLogEntry.objects.all().delete()
-        ModelLogEntry.objects.all().delete()
         Job.objects.all().delete()
-        LandedTranslationTask.objects.all().delete()
         Order.objects.all().delete()
-        Translation.objects.all().delete()
-        TranslationSource.objects.all().delete()
-        TranslatableObject.objects.all().delete()
+
+        # The pages' approval tasks only: a snippet's task points at the snippet,
+        # which this command neither builds nor deletes. A task names the
+        # translated object's own class, so every page class is asked for.
+        LandedTranslationTask.objects.filter(get_content_type_filter(get_page_models())).delete()
+
+        # The pages' translation records only: deleting a page leaves them
+        # behind, and the command creates none for a snippet. Every page's
+        # TranslatableObject carries the wagtailcore.page content type whatever
+        # the page class, because translation_key is a field on Page.
+        page_objects = TranslatableObject.objects.filter(get_content_type_filter([Page]))
+        # Sources first, which takes their translations and segments: deleting
+        # an object cascades to its TranslationContext rows, and a segment
+        # pointing at a context protects it.
+        TranslationSource.objects.filter(object__in=page_objects).delete()
+        page_objects.delete()
 
         # Repaired before the delete, not only after: a page whose parent
         # reports numchild=0 survives both a Wagtail delete and a Django
@@ -173,18 +219,38 @@ class Command(BaseCommand):
         parent.
         """
         root = Page.objects.get(depth=1)
-        home = InfoPageFactory(
-            parent=root,
-            title="Home",
-            slug="home",
-            locale=source_locale,
-            site__hostname=HOSTNAME,
-            site__port=PORT,
-            site__site_name="Smartling dev site",
-        )
+        home = InfoPageFactory(parent=root, title="Home", slug="home", locale=source_locale)
         for translation in self.translations_for([home]):
             translation.save_target()
         return home
+
+    def get_default_site_identity(self) -> SiteIdentity:
+        """What the default site answers to now, or what a database without one should get."""
+        site = Site.objects.filter(is_default_site=True).order_by("pk").first()
+        if site is None:
+            return FRESH_SITE_IDENTITY
+        return SiteIdentity(hostname=site.hostname, port=site.port, site_name=site.site_name)
+
+    def set_default_site(self, home: Page, site_identity: SiteIdentity) -> None:
+        """
+        Put the default site on the new home page, answering to what it did before.
+
+        A site rooted on the tree root outlives the wipe, which reaches only the
+        pages below it, and would otherwise stay rooted there.
+        """
+        # Every site in the way goes first. Two rows cannot share a hostname and
+        # port, and a second default site reaches the database because Wagtail
+        # allows only one in Site.clean(), which a direct write never calls.
+        Site.objects.filter(
+            Q(is_default_site=True) | Q(hostname=site_identity.hostname, port=site_identity.port)
+        ).delete()
+        Site.objects.create(
+            root_page=home,
+            is_default_site=True,
+            hostname=site_identity.hostname,
+            port=site_identity.port,
+            site_name=site_identity.site_name,
+        )
 
     # Orders
 
@@ -450,13 +516,15 @@ class Command(BaseCommand):
         for state in Order.annotate_state(Order.objects.all()).values_list("annotated_state", flat=True):
             counts[state] += 1
 
+        site = Site.objects.get(is_default_site=True)
+
         self.stdout.write("")
         for state in OrderState:
             self.stdout.write(f"  {counts[state.value]} x {state.label}")
         self.stdout.write("")
-        self.stdout.write(self.style.SUCCESS(f"Orders:  http://{HOSTNAME}:{PORT}/admin/smartling-jobs/"))
+        self.stdout.write(self.style.SUCCESS(f"Orders:  http://{site.hostname}:{site.port}/admin/smartling-jobs/"))
         self.stdout.write(self.style.SUCCESS(f"Sign in: {USERNAME} / {PASSWORD}"))
         self.stdout.write("")
         self.stdout.write('"Handbook" has children and no order: submit it with "include subtree".')
         self.stdout.write("")
-        self.stdout.write(f"Serve it with: ./testmanage.py runserver {PORT}")
+        self.stdout.write(f"Serve it with: ./testmanage.py runserver {site.port}")

@@ -90,4 +90,4 @@ orders it asks first, unless you pass `--noinput`.
 
 It also creates the `admin` user if there is none, and resets that account's
 password to `admin` and its permissions to superuser on every run. Other users,
-locales, images and documents are left alone.
+locales, images, documents, and snippets are left alone.
