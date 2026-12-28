@@ -202,7 +202,7 @@ def test_a_blocked_job_with_no_file_rows_does_not_lock_its_page(smartling_job, s
     assert is_in_flight_target(fr_page) is False
 
 
-def test_a_blocked_job_keeps_locking_the_page_whose_own_file_landed(smartling_job, source_page_of_smartling_job):
+def test_a_blocked_job_locks_only_the_page_whose_file_landed(smartling_job, source_page_of_smartling_job):
     set_status(smartling_job, JobStatus.IN_PROGRESS)
     Job.objects.filter(pk=smartling_job.pk).update(sync_blocked=True)
     unsent_page = InfoPageFactory(title="Never uploaded")
@@ -254,7 +254,7 @@ def test_the_same_locale_in_two_pending_jobs_is_named_once(smartling_job, source
     and callers name those locales to the user, so never "French, French".
     """
     translation = smartling_job.translations.get()
-    source = smartling_job.files.get().translation_source
+    translation_source = smartling_job.files.get().translation_source
     now = timezone.now()
     second_job = Job.objects.create(
         project=smartling_job.project,
@@ -266,7 +266,7 @@ def test_the_same_locale_in_two_pending_jobs_is_named_once(smartling_job, source
         last_synced_at=now,
         translation_job_uid="second-job-uid",
     )
-    JobFile.objects.create(job=second_job, translation_source=source)
+    JobFile.objects.create(job=second_job, translation_source=translation_source)
     second_job.translations.set([translation])
 
     assert language_codes(get_in_flight_locales_for_instance(source_page_of_smartling_job)) == ["fr"]

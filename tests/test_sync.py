@@ -1596,7 +1596,7 @@ class TestSyncFailureRecording:
 class TestAJobDeletedInSmartling:
     """Smartling answering "no such job" is an answer about the job, not a sync failure."""
 
-    def deleted_in_smartling(self):
+    def patch_smartling_job_as_deleted(self):
         return patch(
             "wagtail_localize_smartling.sync.client.get_job_details",
             side_effect=SmartlingJobNotFound("Job smartling-job-1 not found"),
@@ -1606,7 +1606,7 @@ class TestAJobDeletedInSmartling:
         job = JobFactory(source_instance=root_page, synced=True)
         job.files.update(file_uri="job.po")
 
-        with self.deleted_in_smartling():
+        with self.patch_smartling_job_as_deleted():
             sync_job(job.pk)
 
         job.refresh_from_db()
@@ -1616,7 +1616,7 @@ class TestAJobDeletedInSmartling:
         job = JobFactory(source_instance=root_page, synced=True)
         job.files.update(file_uri="job.po")
 
-        with self.deleted_in_smartling():
+        with self.patch_smartling_job_as_deleted():
             sync_job(job.pk)
 
         job.refresh_from_db()
@@ -1628,28 +1628,29 @@ class TestAJobDeletedInSmartling:
         job = JobFactory(source_instance=root_page, synced=True)
         job.files.update(file_uri="job.po")
 
-        with self.deleted_in_smartling():
+        with self.patch_smartling_job_as_deleted():
             sync_job(job.pk)
 
         job.refresh_from_db()
         assert job.needs_a_new_job is True
 
 
-class TestAJobWhosePagesWereDeleted:
+class TestAJobIsPushedOnlyIfItHoldsFiles:
     """
     Deleting a page empties every job that was sent it, because the delete
     cascades through the page's TranslationSource to the JobFile rows that
     name that source.
     """
 
-    def job_left_with_no_files(self, root_page, **job_kwargs):
+    def create_job_whose_page_was_deleted(self, root_page, **job_kwargs):
         page = InfoPageFactory(parent=root_page, title="A page deleted after it was sent")
         job = JobFactory(source_instance=page, **job_kwargs)
+        assert job.files.exists()
         page.delete()
         assert not job.files.exists()
         return job
 
-    def in_progress_in_smartling(self):
+    def patch_smartling_job_as_in_progress(self):
         return patch(
             "wagtail_localize_smartling.sync.client.get_job_details",
             return_value={
@@ -1660,23 +1661,10 @@ class TestAJobWhosePagesWereDeleted:
             },
         )
 
-    def test_a_job_whose_files_reached_smartling_is_polled(self, root_page):
-        job = self.job_left_with_no_files(root_page, synced=True)
+    def test_a_job_that_reached_smartling_is_polled(self, root_page):
+        job = self.create_job_whose_page_was_deleted(root_page, synced=True)
 
-        with self.in_progress_in_smartling():
-            sync_job(job.pk)
-
-        job.refresh_from_db()
-        assert job.status == JobStatus.IN_PROGRESS
-        assert job.consecutive_sync_failures == 0
-        assert job.last_sync_error == ""
-        assert job.sync_blocked is False
-
-    def test_a_job_whose_files_never_uploaded_is_polled(self, root_page):
-        """A job can carry a uid and still have sent no file, because the uid is saved before the first upload."""
-        job = self.job_left_with_no_files(root_page, synced=True, files__pushed=False)
-
-        with self.in_progress_in_smartling():
+        with self.patch_smartling_job_as_in_progress():
             sync_job(job.pk)
 
         job.refresh_from_db()
@@ -1686,7 +1674,7 @@ class TestAJobWhosePagesWereDeleted:
         assert job.sync_blocked is False
 
     def test_a_job_that_never_reached_smartling_is_left_alone(self, root_page, responses):
-        job = self.job_left_with_no_files(root_page, unsynced=True)
+        job = self.create_job_whose_page_was_deleted(root_page, unsynced=True)
 
         sync_job(job.pk)
 

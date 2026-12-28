@@ -95,7 +95,7 @@ class JobFactory(factory.django.DjangoModelFactory):
 
     # Declared before `files`, because that hook builds one JobFile per order
     # item and builds none at all unless this declaration has already run.
-    ordered_page = factory.RelatedFactory(
+    order_item = factory.RelatedFactory(
         OrderItemFactory,
         order=factory.SelfAttribute("..order"),
         added_by=factory.SelfAttribute("..user"),
