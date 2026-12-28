@@ -152,8 +152,8 @@ def sync_job(job_id: int) -> None:
 
     job, claimed_at = claim
     was_blocked = job.sync_blocked
-    # Pushing a job whose pages were deleted would only fail
-    # _check_job_can_be_authorized, since the cascade took its JobFile rows too.
+    # A job can hold no files at all, because deleting a page cascades through
+    # its TranslationSource and takes the JobFile rows with it.
     holds_files = job.files.exists()
     # A blocked job is never pushed again, since its push failed.
     pushing = holds_files and not was_blocked and job.push_is_incomplete

@@ -1637,8 +1637,9 @@ class TestAJobDeletedInSmartling:
 
 class TestAJobWhosePagesWereDeleted:
     """
-    Deleting a page cascades its TranslationSource away, and with it the
-    JobFile rows of every job that was sent it, leaving the job holding none.
+    Deleting a page empties every job that was sent it, because the delete
+    cascades through the page's TranslationSource to the JobFile rows that
+    name that source.
     """
 
     def job_left_with_no_files(self, root_page, **job_kwargs):
@@ -1672,7 +1673,7 @@ class TestAJobWhosePagesWereDeleted:
         assert job.sync_blocked is False
 
     def test_a_job_whose_files_never_uploaded_is_polled(self, root_page):
-        """The uid is saved before the first upload, so a job can hold one and still have sent no file."""
+        """A job can carry a uid and still have sent no file, because the uid is saved before the first upload."""
         job = self.job_left_with_no_files(root_page, synced=True, files__pushed=False)
 
         with self.in_progress_in_smartling():

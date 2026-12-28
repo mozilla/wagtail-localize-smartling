@@ -48,6 +48,8 @@ class OrderItemFactory(factory.django.DjangoModelFactory):
 
     class Meta:  # pyright: ignore[reportIncompatibleVariableOverride]
         model = wls_models.OrderItem
+        # Two jobs built on one order for one page would add the same OrderItem
+        # twice, and OrderItem is unique on (order, translation_source).
         django_get_or_create = ("order", "translation_source")
 
     order = factory.SubFactory(OrderFactory)
@@ -91,7 +93,8 @@ class JobFactory(factory.django.DjangoModelFactory):
     description = factory.SelfAttribute("name")
     due_date = None
 
-    # Declared before `files`: that hook reads obj.order.order_items, which this fills.
+    # Declared before `files`, because that hook builds one JobFile per order
+    # item and builds none at all unless this declaration has already run.
     ordered_page = factory.RelatedFactory(
         OrderItemFactory,
         order=factory.SelfAttribute("..order"),
@@ -113,8 +116,8 @@ class JobFactory(factory.django.DjangoModelFactory):
         # A file carries a URI only once Smartling has accepted its bytes.
         pushed = kwargs.pop("pushed", bool(obj.translation_job_uid))
 
-        # `extracted is not None` for the same reason as the hook below:
-        # files=[] means "no files", not "the ordered ones".
+        # We use `extracted is not None` (not `if extracted`) because files=[]
+        # means "no files".
         sources = (
             extracted if extracted is not None else [item.translation_source for item in obj.order.order_items.all()]
         )
