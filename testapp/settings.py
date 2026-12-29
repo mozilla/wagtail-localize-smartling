@@ -198,10 +198,16 @@ LOGGING = {
 
 # Smartling settings
 
+TEST_SMARTLING_CREDENTIALS = {
+    "PROJECT_ID": "test-project-id",
+    "USER_IDENTIFIER": "test-user-identifier",
+    "USER_SECRET": "test-user-secret",
+}
+
 WAGTAIL_LOCALIZE_SMARTLING = {
-    "PROJECT_ID": os.getenv("SMARTLING_PROJECT_ID", "test-project-id"),
-    "USER_IDENTIFIER": os.getenv("SMARTLING_USER_IDENTIFIER", "test-user-identifier"),
-    "USER_SECRET": os.getenv("SMARTLING_USER_SECRET", "test-user-secret"),
+    "PROJECT_ID": os.getenv("SMARTLING_PROJECT_ID", TEST_SMARTLING_CREDENTIALS["PROJECT_ID"]),
+    "USER_IDENTIFIER": os.getenv("SMARTLING_USER_IDENTIFIER", TEST_SMARTLING_CREDENTIALS["USER_IDENTIFIER"]),
+    "USER_SECRET": os.getenv("SMARTLING_USER_SECRET", TEST_SMARTLING_CREDENTIALS["USER_SECRET"]),
     "REQUIRED": os.getenv("SMARTLING_REQUIRED", "false").lower() == "true",
 }
 

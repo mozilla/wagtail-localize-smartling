@@ -91,3 +91,11 @@ orders it asks first, unless you pass `--noinput`.
 It also creates the `admin` user if there is none, and resets that account's
 password to `admin` and its permissions to superuser on every run, and puts the
 user in the "Translation approver" group.
+
+If you have set `SMARTLING_PROJECT_ID`, `SMARTLING_USER_IDENTIFIER` or
+`SMARTLING_USER_SECRET`, `seed_dev_data` refuses to run, because the `Job` rows
+it would delete name jobs that could exist in a real Smartling account, and
+nothing is left locally to poll or import them once the rows are gone. The jobs
+it creates in their place carry invented job uids, and the next `sync_smartling`
+run finds them missing at Smartling and marks them deleted. Pass
+`--allow-real-credentials` if you want to use your credentials anyway.

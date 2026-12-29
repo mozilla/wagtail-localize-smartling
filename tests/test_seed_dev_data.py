@@ -6,14 +6,16 @@ from bs4 import BeautifulSoup
 from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
 from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.urls import reverse
 from wagtail.models import Locale, Page, Site
 from wagtail_localize.models import Translation
 from wagtail_localize.operations import translate_object
 
-from wagtail_localize_smartling.models import LandedTranslationTask, Order, OrderItem, OrderState
+from wagtail_localize_smartling.models import Job, LandedTranslationTask, Order, OrderItem, OrderState
 
 from testapp.factories import InfoSnippetFactory
+from tests.factories import JobFactory
 
 
 # transaction=True, so that the on_commit hooks fire. Publishing a translated
@@ -22,9 +24,68 @@ from testapp.factories import InfoSnippetFactory
 pytestmark = pytest.mark.django_db(transaction=True, serialized_rollback=True)
 
 
+@pytest.fixture(autouse=True)
+def pin_test_smartling_credentials(settings):
+    """
+    Hold the Smartling settings at the testapp's placeholders for every test here.
+
+    The command refuses to run against anything else, so a developer who exports
+    real credentials to drive the sync code would otherwise fail this module.
+    """
+    settings.WAGTAIL_LOCALIZE_SMARTLING = {
+        **settings.WAGTAIL_LOCALIZE_SMARTLING,
+        **settings.TEST_SMARTLING_CREDENTIALS,
+    }
+
+
+@pytest.fixture()
+def real_smartling_credentials(settings):
+    """The settings a developer testing against a Smartling account of their own has."""
+    settings.WAGTAIL_LOCALIZE_SMARTLING = {
+        **settings.WAGTAIL_LOCALIZE_SMARTLING,
+        "PROJECT_ID": "a-real-project-id",
+        "USER_IDENTIFIER": "a-real-user-identifier",
+        "USER_SECRET": "a-real-user-secret",
+    }
+
+
 @pytest.fixture()
 def seeded():
     call_command("seed_dev_data", "--noinput", verbosity=0)
+
+
+def test_command_refuses_to_seed_over_a_real_smartling_account(seeded, real_smartling_credentials):
+    """The command avoids deleting Jobs that represent real Smartling jobs."""
+    job_pks = set(Job.objects.values_list("pk", flat=True))
+    assert job_pks
+
+    with pytest.raises(CommandError, match="--allow-real-credentials"):
+        call_command("seed_dev_data", "--noinput", verbosity=0)
+
+    assert set(Job.objects.values_list("pk", flat=True)) == job_pks
+
+
+def test_command_names_only_the_credential_that_is_not_a_placeholder(settings):
+    settings.WAGTAIL_LOCALIZE_SMARTLING = {
+        **settings.WAGTAIL_LOCALIZE_SMARTLING,
+        "USER_SECRET": "a-real-user-secret",
+    }
+
+    with pytest.raises(CommandError) as refusal:
+        call_command("seed_dev_data", "--noinput", verbosity=0)
+
+    assert "USER_SECRET" in str(refusal.value)
+    assert "PROJECT_ID" not in str(refusal.value)
+
+
+def test_allow_real_credentials_lets_the_seed_run(root_page, real_smartling_credentials):
+    original_job = JobFactory(source_instance=root_page, synced=True)
+
+    call_command("seed_dev_data", "--noinput", "--allow-real-credentials", verbosity=0)
+
+    assert Order.objects.exists()
+    # The original_job has been replaced with seed data.
+    assert original_job.pk not in set(Job.objects.values_list("pk", flat=True))
 
 
 def states_on_the_listing() -> set[str]:

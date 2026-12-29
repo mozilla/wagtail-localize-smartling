@@ -59,6 +59,14 @@ class SiteIdentity(NamedTuple):
 FRESH_SITE_IDENTITY = SiteIdentity(hostname="localhost", port=8000, site_name="Smartling dev site")
 
 
+def get_non_placeholder_credential_names() -> list[str]:
+    """The WAGTAIL_LOCALIZE_SMARTLING credentials set to something other than the testapp's placeholders."""
+    configured = settings.WAGTAIL_LOCALIZE_SMARTLING
+    return [
+        name for name, placeholder in settings.TEST_SMARTLING_CREDENTIALS.items() if configured.get(name) != placeholder
+    ]
+
+
 def get_content_type_filter(content_models: Sequence[type[Model]]) -> Q:
     """
     Match rows whose content_type is one of these models', by app label and model name.
@@ -87,9 +95,25 @@ class Command(BaseCommand):
             dest="interactive",
             help="Do not ask for confirmation before deleting the current contents.",
         )
+        parser.add_argument(
+            "--allow-real-credentials",
+            action="store_true",
+            help="Seed even though the Smartling credentials are not the testapp's placeholders.",
+        )
 
     def handle(self, *args, **options):
         self.verbosity = options["verbosity"]
+
+        # A "yes" at the confirmation prompt below is consent to delete pages and
+        # orders, not consent to strand jobs that exist at Smartling.
+        real_credentials = get_non_placeholder_credential_names()
+        if real_credentials and not options["allow_real_credentials"]:
+            raise CommandError(
+                f"WAGTAIL_LOCALIZE_SMARTLING sets {', '.join(real_credentials)} to something other than the "
+                "testapp's placeholders, so this database may hold Job rows naming jobs that exist in that "
+                "Smartling account. Seeding deletes those rows, and creates seed data instead. Pass "
+                "--allow-real-credentials to seed anyway."
+            )
 
         if options["interactive"] and not self.confirm():
             self.stdout.write("Cancelled. Nothing was deleted.")
