@@ -1,3 +1,4 @@
+from collections import Counter
 from io import StringIO
 
 import pytest
@@ -22,6 +23,9 @@ from tests.factories import JobFactory
 # page is deferred to one, and the command's own tree repair has to happen after
 # it: a test inside a transaction that never commits cannot see that ordering.
 pytestmark = pytest.mark.django_db(transaction=True, serialized_rollback=True)
+
+
+ONE_ORDER_PER_STATE = dict.fromkeys(OrderState.values, 1)
 
 
 @pytest.fixture(autouse=True)
@@ -52,6 +56,11 @@ def real_smartling_credentials(settings):
 @pytest.fixture()
 def seeded():
     call_command("seed_dev_data", "--noinput", verbosity=0)
+
+
+def count_orders_by_state() -> Counter[str]:
+    """How many orders the listing would show in each state, as it annotates them itself."""
+    return Counter(Order.annotate_state(Order.objects.all()).values_list("annotated_state", flat=True))
 
 
 def test_command_refuses_to_seed_over_a_real_smartling_account(seeded, real_smartling_credentials):
@@ -88,13 +97,8 @@ def test_allow_real_credentials_lets_the_seed_run(root_page, real_smartling_cred
     assert original_job.pk not in set(Job.objects.values_list("pk", flat=True))
 
 
-def states_on_the_listing() -> set[str]:
-    """The states the orders listing would show, as it annotates them itself."""
-    return set(Order.annotate_state(Order.objects.all()).values_list("annotated_state", flat=True))
-
-
-def test_seeds_an_order_in_every_state(seeded):
-    assert states_on_the_listing() == set(OrderState.values)
+def test_seeds_exactly_one_order_in_every_state(seeded):
+    assert count_orders_by_state() == ONE_ORDER_PER_STATE
 
 
 def test_the_dev_user_sees_the_landed_translations_panel(seeded, client):
@@ -168,7 +172,7 @@ def test_rerunning_leaves_the_same_orders(seeded):
     call_command("seed_dev_data", "--noinput", verbosity=0)
 
     assert sorted(Order.objects.values_list("name", flat=True)) == before
-    assert states_on_the_listing() == set(OrderState.values)
+    assert count_orders_by_state() == ONE_ORDER_PER_STATE
 
 
 def test_rerunning_leaves_the_page_tree_the_same_size(seeded):
