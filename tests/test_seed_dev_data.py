@@ -2,8 +2,11 @@ from io import StringIO
 
 import pytest
 
+from bs4 import BeautifulSoup
+from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
 from django.core.management import call_command
+from django.urls import reverse
 from wagtail.models import Locale, Page, Site
 from wagtail_localize.models import Translation
 from wagtail_localize.operations import translate_object
@@ -31,6 +34,14 @@ def states_on_the_listing() -> set[str]:
 
 def test_seeds_an_order_in_every_state(seeded):
     assert states_on_the_listing() == set(OrderState.values)
+
+
+def test_the_dev_user_sees_the_landed_translations_panel(seeded, client):
+    client.force_login(get_user_model().objects.get(username="admin"))
+
+    dashboard = client.get(reverse("wagtailadmin_home")).content.decode()
+
+    assert BeautifulSoup(dashboard, "html.parser").select_one("#landed-translations") is not None
 
 
 def test_seeds_pages_below_the_site_root(seeded):

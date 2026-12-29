@@ -12,6 +12,7 @@ from typing import NamedTuple
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
 from django.core.management import call_command
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
@@ -34,6 +35,7 @@ from wagtail_localize_smartling.models import (
     OrderItem,
     OrderState,
 )
+from wagtail_localize_smartling.settings import settings as smartling_settings
 from wagtail_localize_smartling.signals import individual_translation_imported
 from wagtail_localize_smartling.sync import SyncJobException
 from wagtail_localize_smartling.utils import compute_content_hash
@@ -101,7 +103,7 @@ class Command(BaseCommand):
         with transaction.atomic():
             site_identity = self.get_default_site_identity()
             self.wipe()
-            user = self.ensure_superuser()
+            user = self.ensure_dev_user()
             source_locale = self.ensure_locales()
             home = self.build_home(source_locale)
             self.set_default_site(home, site_identity)
@@ -189,13 +191,19 @@ class Command(BaseCommand):
 
     # Setup
 
-    def ensure_superuser(self):
+    def ensure_dev_user(self):
+        """The account a developer signs in with: a superuser, and a translation approver."""
         User = get_user_model()
         user, _ = User.objects.get_or_create(username=USERNAME)
         user.is_staff = True
         user.is_superuser = True
         user.set_password(PASSWORD)
         user.save()
+
+        # get_or_create rather than get: a project that renamed the group after
+        # migrating has no row under the name the panel reads.
+        approvers, _ = Group.objects.get_or_create(name=smartling_settings.TRANSLATION_APPROVER_GROUP_NAME)
+        user.groups.add(approvers)
         return user
 
     def ensure_locales(self) -> Locale:
