@@ -62,7 +62,8 @@ class JobFactory(factory.django.DjangoModelFactory):
     """
     When calling this factory, you must pass in a source_instance kwarg that is
     an instance of TranslatableMixin. This will be passed on to
-    TranslationSourceFactory.
+    TranslationSourceFactory. Pass translation_source=None instead to build a
+    job that holds its pages on its files alone.
     """
 
     class Meta:  # pyright: ignore[reportIncompatibleVariableOverride]

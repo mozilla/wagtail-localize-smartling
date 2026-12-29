@@ -434,11 +434,13 @@ class Command(BaseCommand):
         translations = [translation for item in order_items for translation in item.translations.all()]
         traits = {"unsynced": True} if blocked else {"synced": True, "status": status}
         job = JobFactory(
-            source_instance=sources[0].get_source_instance(),
             order=order,
             user=user,
             project=project,
             name=f"dev-{order.name}",
+            # A job created from an order describes its pages through its
+            # files, so Order.submit() never sets this.
+            translation_source=None,
             # Copied from the order, as Order.submit() copies them.
             reference_number=order.reference_number,
             due_date=order.due_date,
@@ -448,7 +450,7 @@ class Command(BaseCommand):
             translations=translations,
             **traits,
         )
-        self.record_what_was_sent(job)
+        self.record_file_hashes(job)
         if blocked:
             # Blocked through the method a real failure goes through, not by
             # setting sync_blocked alone: the dashboard panel and the send
@@ -462,21 +464,11 @@ class Command(BaseCommand):
         self.land(job, count=landed, user=user)
         return job
 
-    def record_what_was_sent(self, job: Job) -> None:
-        """
-        Leave the job describing its files the way a real send leaves it.
-
-        Order.submit() hashes each file's PO as it uploads it, and leaves
-        translation_source null because the files carry the pages. A job that
-        keeps one shows a single page on the job report where a real one shows
-        none.
-        """
+    def record_file_hashes(self, job: Job) -> None:
+        """Hash each file's PO content, as Order.submit() does when it creates the JobFile."""
         for job_file in job.files.select_related("translation_source"):
             job_file.content_hash = compute_content_hash(job_file.translation_source.export_po())
             job_file.save(update_fields=["content_hash"])
-
-        job.translation_source = None
-        job.save(update_fields=["translation_source"])
 
     def land(self, job: Job, *, count: int | None, user) -> None:
         """Land `count` of the job's translations, leaving a draft page and a task for each."""

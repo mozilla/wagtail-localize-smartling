@@ -151,6 +151,17 @@ def test_a_failed_send_records_why_it_failed(seeded):
     assert job.last_sync_error_at is not None
 
 
+def test_seeded_jobs_describe_their_pages_through_their_files(seeded):
+    """A job created from an order leaves the three fields that describe a single page unset."""
+    jobs = Job.objects.all()
+
+    assert jobs.exists()
+    assert not jobs.filter(files__isnull=True).exists()
+    assert set(jobs.values_list("translation_source", flat=True)) == {None}
+    assert set(jobs.values_list("file_uri", flat=True)) == {""}
+    assert set(jobs.values_list("content_hash", flat=True)) == {""}
+
+
 def test_rerunning_leaves_the_same_orders(seeded):
     before = sorted(Order.objects.values_list("name", flat=True))
 
